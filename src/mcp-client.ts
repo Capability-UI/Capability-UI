@@ -1,4 +1,15 @@
-import type { CapabilityUI, MCPRequest, MCPResponse, Subject } from './runtime.js';
+import {
+  defineCapability,
+  type Capability,
+  type CapabilityUI,
+  type ConfirmationMode,
+  type JsonSchema,
+  type MCPRequest,
+  type MCPResponse,
+  type Resource,
+  type Risk,
+  type Subject,
+} from './runtime.js';
 
 export interface MCPTransport {
   send(request: MCPRequest): Promise<MCPResponse>;
@@ -31,9 +42,101 @@ export class MCPClient implements MCPRemote {
 
 export function connectMCP(transport: MCPTransport, subject?: Subject): MCPClient { return new MCPClient(transport, subject); }
 
-export interface MountedRemote { namespace: string; remote: MCPRemote; }
+export interface MountMCPOptions {
+  namespace: string;
+  defaultRisk?: Risk;
+  defaultConfirmation?: ConfirmationMode;
+  taintTags?: string[];
+}
 
-export function mountMCP(_cup: CapabilityUI, remote: MCPRemote, options: { namespace: string }): MountedRemote {
+export interface MountedRemote {
+  namespace: string;
+  remote: MCPRemote;
+  capabilities: Capability[];
+  resources: Resource[];
+  sync(): Promise<{ capabilities: Capability[]; resources: Resource[] }>;
+}
+
+function normalizeList<T>(value: unknown, key: string): T[] {
+  if (Array.isArray(value)) return value as T[];
+  if (value && typeof value === 'object' && Array.isArray((value as Record<string, unknown>)[key])) {
+    return (value as Record<string, unknown>)[key] as T[];
+  }
+  return [];
+}
+
+/**
+ * Mount a remote MCP server onto a CUP instance under `<namespace>.*`.
+ * Call `mounted.sync()` (or `await mountMCPAsync(...)`) to discover remote tools
+ * and resources and register them as deny-by-default CUP capabilities/resources.
+ */
+export function mountMCP(cup: CapabilityUI, remote: MCPRemote, options: MountMCPOptions): MountedRemote {
   if (!options.namespace || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(options.namespace)) throw new Error('INVALID_MCP_NAMESPACE');
-  return { namespace: options.namespace, remote };
+  const capabilities: Capability[] = [];
+  const resources: Resource[] = [];
+  const defaultRisk = options.defaultRisk ?? 'high';
+  const defaultConfirmation = options.defaultConfirmation ?? 'explicit';
+  const taintTags = options.taintTags ?? ['untrusted_external'];
+
+  async function sync(): Promise<{ capabilities: Capability[]; resources: Resource[] }> {
+    capabilities.length = 0;
+    resources.length = 0;
+    const toolsRaw = await remote.listTools().catch(() => ({ tools: [] }));
+    const remoteTools = normalizeList<{ name?: string; description?: string; inputSchema?: JsonSchema }>(toolsRaw, 'tools');
+    for (const tool of remoteTools) {
+      if (!tool.name) continue;
+      const toolName = tool.name;
+      const cap = defineCapability({
+        id: `${options.namespace}.${toolName}`,
+        operation: 'execute',
+        version: '1.0',
+        sensitivity: 'confidential',
+        description: tool.description ?? `External MCP tool ${options.namespace}.${toolName}`,
+        schema: { type: 'object' },
+        inputSchema: tool.inputSchema ?? { type: 'object' },
+        outputSchema: { type: 'object' },
+        sideEffects: ['external_mcp'],
+        risk: defaultRisk,
+        confirmation: defaultConfirmation,
+        idempotency: 'none',
+        reversibility: 'irreversible',
+        taintTags,
+        uiHints: { group: `mcp:${options.namespace}`, previewFormat: 'json' },
+        handler: async (input, context) => remote.callTool(toolName, input, context as Record<string, unknown>),
+      });
+      cup.register(cap);
+      capabilities.push(cap);
+    }
+
+    const resourcesRaw = await remote.listResources().catch(() => ({ resources: [] }));
+    const remoteResources = normalizeList<{ uri?: string; name?: string; description?: string; ref?: { id?: string } }>(resourcesRaw, 'resources');
+    for (const item of remoteResources) {
+      const uri = item.uri ?? item.ref?.id ?? item.name;
+      if (!uri) continue;
+      const res: Resource = {
+        id: `${options.namespace}:${uri}`,
+        type: 'data',
+        version: '1.0',
+        sensitivity: 'confidential',
+        description: item.description ?? `External MCP resource ${uri}`,
+        schema: { type: 'object' },
+        taintTags,
+        read: async ({ context }) => {
+          const result = await remote.readResource(uri, context as Record<string, unknown>);
+          return Array.isArray(result) ? result : [result];
+        },
+      };
+      cup.register(res);
+      resources.push(res);
+    }
+    return { capabilities: [...capabilities], resources: [...resources] };
+  }
+
+  return { namespace: options.namespace, remote, capabilities, resources, sync };
+}
+
+export async function mountMCPAsync(cup: CapabilityUI, remote: MCPRemote, options: MountMCPOptions): Promise<MountedRemote> {
+  const mounted = mountMCP(cup, remote, options);
+  await mounted.sync();
+  return mounted;
 }

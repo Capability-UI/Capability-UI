@@ -1,8 +1,10 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { CupPersistence } from './persistence.js';
 
 export const OPERATIONS = ['discover', 'inspect', 'read', 'create', 'update', 'delete', 'move', 'execute', 'share', 'delegate'] as const;
 export type Operation = (typeof OPERATIONS)[number];
 export type ResourceType = 'data' | 'capability' | 'workflow' | 'view' | 'agent';
+export type Sensitivity = 'public' | 'personal' | 'confidential' | 'restricted';
 export type Risk = 'low' | 'medium' | 'high' | 'critical';
 export type Effect = 'allow' | 'deny';
 export type Visibility = 'hidden' | 'listed' | 'inspectable' | 'readable' | 'usable';
@@ -10,27 +12,69 @@ export type JsonSchema = Record<string, unknown>;
 export type SideEffect = string;
 export type ResourceRef = { id: string; version?: string };
 export type Scope = Record<string, unknown>;
-export type RequestContext = Scope & { purpose?: string; channel?: string; now?: Date };
 export type ActorType = Subject['type'] | 'anonymous';
 export const ANONYMOUS_ACTOR = { id: 'anonymous', type: 'anonymous' } as const;
+export type RequestContext = Scope & {
+  purpose?: string;
+  channel?: string;
+  now?: Date;
+  taint?: string[];
+  sensitivityCeiling?: Sensitivity;
+  onBehalfOf?: { id: string; type: ActorType };
+  budgetUnits?: number;
+};
 
 export interface Subject { id: string; type: 'user' | 'agent' | 'service' | 'group'; authenticated: boolean; attributes: Record<string, unknown>; }
 export type PrincipalSelector = { id: string } | { role: string } | { type: Subject['type'] } | { any: true };
-export type Condition = (request: AuthorizationRequest) => boolean;
+export interface DeclarativeCondition {
+  field: string;
+  op: 'eq' | 'neq' | 'prefix' | 'in' | 'not_in' | 'regex' | 'lte' | 'gte' | 'contains' | 'absent' | 'present';
+  value?: unknown;
+}
+export type Condition = ((request: AuthorizationRequest) => boolean) | DeclarativeCondition;
 export type TimeWindow = { startsAt?: string; endsAt?: string };
 export type ResourceSelector = ResourceRef | { ids: string[] };
 export type ScopeExpression = Scope;
 export type FieldFilter = FieldPermission[];
-export type Obligation = { type: 'redact'; fields: string[] } | { type: 'require_confirmation'; mode: ConfirmationMode } | { type: 'preview_changes' } | { type: 'write_receipt' } | { type: 'human_review' };
+export type Obligation =
+  | { type: 'redact'; fields: string[] }
+  | { type: 'require_confirmation'; mode: ConfirmationMode }
+  | { type: 'preview_changes' }
+  | { type: 'write_receipt' }
+  | { type: 'human_review' }
+  | { type: 'rate_limit'; maxCalls: number; windowMs: number }
+  | { type: 'budget_cap'; maxUnits: number };
 export type ConfirmationMode = 'none' | 'preview' | 'explicit' | 'human_review';
 export type Clock = () => Date;
 export type NonceProvider = () => string;
+export interface UiHints {
+  label?: string;
+  group?: string;
+  previewFormat?: 'diff' | 'command' | 'markdown' | 'table' | 'json';
+  destructive?: boolean;
+  maskedFields?: string[];
+}
+export interface ProgressChunk {
+  stream?: 'stdout' | 'stderr' | 'status';
+  text?: string;
+  percent?: number;
+  data?: unknown;
+}
+export interface ViewInvalidationEvent {
+  type: 'policy_changed' | 'grant_revoked' | 'grant_added' | 'resource_changed';
+  policyVersion: string;
+  resourceId?: string;
+  grantId?: string;
+  subjectId?: string;
+  at: string;
+}
 
 export interface Resource {
   id: string; type: ResourceType; version: string;
-  sensitivity: 'public' | 'personal' | 'confidential' | 'restricted';
+  sensitivity: Sensitivity;
   description?: string;
   schema: JsonSchema; owner?: string; metadata?: Record<string, unknown>;
+  taintTags?: string[];
   read?: (request: { subject: Subject; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; context: RequestContext }) => Promise<unknown[]>;
 }
 export interface Capability extends Resource {
@@ -38,6 +82,7 @@ export interface Capability extends Resource {
   sideEffects: string[]; risk: Risk; confirmation: ConfirmationMode;
   idempotency: 'none' | 'supported' | 'required'; reversibility: 'reversible' | 'partially_reversible' | 'irreversible';
   reverseCapability?: string;
+  uiHints?: UiHints;
   handler: (input: unknown, context: ExecutionContext) => Promise<unknown>;
 }
 export interface Policy {
@@ -48,16 +93,20 @@ export type PolicyInput = Omit<Policy, 'effect'>;
 export interface AuthorizationRequest { requestId?: string; subject: Subject; operation: Operation; resource: ResourceRef; scope?: Scope; proposedInput?: unknown; purpose?: string; context: RequestContext; }
 export interface Decision { requestId: string; effect: Effect; reasonCode: string; matchedPolicies: string[]; obligations: Obligation[]; policyVersion: string; expiresAt?: string; fieldFilter?: FieldFilter; }
 export interface FieldPermission { path: string; readable: boolean; writable?: boolean; }
-export interface AuthorizedCapability { id: string; operation: Operation; description?: string; inputSchema: JsonSchema; outputSchema: JsonSchema; risk: Risk; sideEffects: string[]; confirmation: ConfirmationMode; reversibility?: Capability['reversibility']; obligations: Obligation[]; actionToken?: string; }
-export interface AuthorizedResource { ref: ResourceRef; visibility: Visibility; schema?: JsonSchema; data?: unknown; fields?: FieldPermission[]; capabilities: AuthorizedCapability[]; }
+export interface AuthorizedCapability { id: string; operation: Operation; description?: string; inputSchema: JsonSchema; outputSchema: JsonSchema; risk: Risk; sideEffects: string[]; confirmation: ConfirmationMode; reversibility?: Capability['reversibility']; uiHints?: UiHints; obligations: Obligation[]; actionToken?: string; }
+export interface AuthorizedResource { ref: ResourceRef; type?: ResourceType; visibility: Visibility; sensitivity?: Sensitivity; description?: string; schema?: JsonSchema; data?: unknown; metadata?: Record<string, unknown>; fields?: FieldPermission[]; capabilities: AuthorizedCapability[]; }
 export interface AuthorizedView { viewId: string; subjectId: string; goal?: string; purpose?: string; generatedAt: string; policyVersion: string; resources: AuthorizedResource[]; capabilities: AuthorizedCapability[]; globalObligations: Obligation[]; }
-export interface Confirmation { inputHash: string; confirmedBy: string; }
-export interface ExecutionContext extends RequestContext { requestId: string; idempotencyKey?: string; actorId?: string; }
-export interface ExecutionRequest extends Omit<AuthorizationRequest, 'operation' | 'resource'> { operation?: Operation; resource?: ResourceRef; capability: string; input: unknown; actionToken?: string; confirmation?: Confirmation; idempotencyKey?: string; delegation?: DelegationGrant; }
+export interface Confirmation { inputHash: string; confirmedBy: string; approverSubject?: Subject; }
+export interface ExecutionContext extends RequestContext { requestId: string; idempotencyKey?: string; actorId?: string; signal?: AbortSignal; onProgress?: (chunk: ProgressChunk) => void; }
+export interface ExecutionRequest extends Omit<AuthorizationRequest, 'operation' | 'resource'> { operation?: Operation; resource?: ResourceRef; capability: string; input: unknown; actionToken?: string; confirmation?: Confirmation; idempotencyKey?: string; delegation?: DelegationGrant; signal?: AbortSignal; onProgress?: (chunk: ProgressChunk) => void; onBehalfOf?: { id: string; type: ActorType }; }
 export interface Receipt {
   id: string;
   status: 'succeeded' | 'failed' | 'denied' | 'pending';
   actor: { id: string; type: ActorType };
+  onBehalfOf?: { id: string; type: ActorType };
+  delegationChain?: string[];
+  approvedBy?: string;
+  taint?: string[];
   capability: string;
   /** Present on every newly written receipt. Optional so stored 0.2.x rows still type-check. */
   operation?: Operation;
@@ -70,7 +119,7 @@ export interface Receipt {
   reversibleBy?: string;
   createdAt: string;
 }
-export interface DelegationGrant { id: string; from: Subject; to: Subject; capability: string; operations: Operation[]; scope?: Scope; purpose?: string; expiresAt: string; }
+export interface DelegationGrant { id: string; from: Subject; to: Subject; capability: string; operations: Operation[]; scope?: Scope; purpose?: string; expiresAt: string; parentGrantId?: string; maxDepth?: number; }
 export interface ExecutionAdapter { capabilityId: string; invoke(input: unknown, context: ExecutionContext): Promise<unknown>; }
 export interface ResourceAdapter { resourceId: string; read(request: { subject: Subject; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; context: RequestContext }): Promise<unknown[]>; }
 export interface ReceiptQuery { requestId?: string; actorId?: string; capability?: string; status?: Receipt['status']; }
@@ -78,6 +127,7 @@ export interface ReceiptSink { append(receipt: Receipt): Promise<void>; all(): R
 export interface DeniedReceiptContext { operation: Operation; capability: string; actor: Receipt['actor']; reasonCode: string; subject?: Subject; }
 export interface ResultSummaryContext { operation: Operation; capability: string; status: Receipt['status']; result: unknown; }
 export type WriteDeniedReceipts = boolean | ((context: DeniedReceiptContext) => boolean);
+export type ApproverPolicy = (context: { subject: Subject; approver: Subject; capability: Capability; input: unknown }) => boolean | Promise<boolean>;
 
 export class MemoryReceiptSink implements ReceiptSink {
   private readonly entries: Receipt[] = [];
@@ -143,13 +193,118 @@ function redactPath(value: unknown, path: string[]): unknown {
   if (head && head in output) { if (!tail.length) delete output[head]; else output[head] = redactPath(output[head], tail); }
   return output;
 }
+const SENSITIVITY_RANK: Record<Sensitivity, number> = {
+  public: 0,
+  personal: 1,
+  confidential: 2,
+  restricted: 3,
+};
+
+export function matchesResourcePattern(pattern: string, resourceId: string): boolean {
+  if (pattern === resourceId || pattern === '*' || pattern === '**') return true;
+  if (!pattern.includes('*')) return false;
+  const escaped = pattern
+    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*/g, '___DOUBLE_STAR___')
+    .replace(/\*/g, '[^/]*')
+    .replace(/___DOUBLE_STAR___/g, '.*');
+  return new RegExp(`^${escaped}$`).test(resourceId);
+}
+
+function getByPath(root: unknown, path: string): unknown {
+  const parts = path.split('.');
+  let current: unknown = root;
+  for (const part of parts) {
+    if (current == null || typeof current !== 'object') return undefined;
+    current = (current as Record<string, unknown>)[part];
+  }
+  return current;
+}
+
+export function evaluateDeclarativeCondition(condition: DeclarativeCondition, request: AuthorizationRequest): boolean {
+  const root: Record<string, unknown> = {
+    input: request.proposedInput,
+    proposedInput: request.proposedInput,
+    context: request.context,
+    scope: request.scope,
+    subject: request.subject,
+    resource: request.resource,
+    purpose: request.purpose,
+    operation: request.operation,
+  };
+  const actual = getByPath(root, condition.field);
+  switch (condition.op) {
+    case 'eq': return actual === condition.value;
+    case 'neq': return actual !== condition.value;
+    case 'prefix': return typeof actual === 'string' && typeof condition.value === 'string' && actual.startsWith(condition.value);
+    case 'in': return Array.isArray(condition.value) && condition.value.includes(actual);
+    case 'not_in': return Array.isArray(condition.value) && !condition.value.includes(actual);
+    case 'regex': return typeof actual === 'string' && typeof condition.value === 'string' && new RegExp(condition.value).test(actual);
+    case 'lte': return typeof actual === 'number' && typeof condition.value === 'number' && actual <= condition.value;
+    case 'gte': return typeof actual === 'number' && typeof condition.value === 'number' && actual >= condition.value;
+    case 'contains':
+      if (Array.isArray(actual)) return actual.includes(condition.value);
+      if (typeof actual === 'string' && typeof condition.value === 'string') return actual.includes(condition.value);
+      return false;
+    case 'absent':
+      if (Array.isArray(actual) && condition.value !== undefined) return !actual.includes(condition.value);
+      return actual === undefined || actual === null;
+    case 'present':
+      if (Array.isArray(actual) && condition.value !== undefined) return actual.includes(condition.value);
+      return actual !== undefined && actual !== null;
+    default: return false;
+  }
+}
+
+function evaluateCondition(condition: Condition, request: AuthorizationRequest): boolean {
+  if (typeof condition === 'function') return condition(request);
+  return evaluateDeclarativeCondition(condition, request);
+}
+
 function validateSchema(value: unknown, schema: JsonSchema, path = '$'): string[] {
-  const errors: string[] = []; const type = schema.type as string | undefined;
+  const errors: string[] = [];
+  if (Array.isArray(schema.oneOf)) {
+    const matches = (schema.oneOf as JsonSchema[]).filter(sub => validateSchema(value, sub, path).length === 0).length;
+    if (matches !== 1) errors.push(`${path}: must match exactly one schema in oneOf`);
+  }
+  if (Array.isArray(schema.anyOf)) {
+    const matches = (schema.anyOf as JsonSchema[]).some(sub => validateSchema(value, sub, path).length === 0);
+    if (!matches) errors.push(`${path}: must match at least one schema in anyOf`);
+  }
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    errors.push(`${path}: value not in enum`);
+  }
+  const type = schema.type as string | undefined;
   const actual = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
-  if (type && type !== actual && !(type === 'integer' && actual === 'number' && Number.isInteger(value))) errors.push(`${path}: expected ${type}, got ${actual}`);
-  if (Array.isArray(schema.required) && value && typeof value === 'object') for (const key of schema.required as string[]) if (!(key in (value as object))) errors.push(`${path}.${key}: required`);
-  if (schema.properties && value && typeof value === 'object' && !Array.isArray(value)) for (const [key, child] of Object.entries(schema.properties as Record<string, JsonSchema>)) if (key in (value as object)) errors.push(...validateSchema((value as Record<string, unknown>)[key], child, `${path}.${key}`));
-  if (schema.items && Array.isArray(value)) value.forEach((item, i) => errors.push(...validateSchema(item, schema.items as JsonSchema, `${path}[${i}]`)));
+  if (type && type !== actual && !(type === 'integer' && actual === 'number' && Number.isInteger(value))) {
+    errors.push(`${path}: expected ${type}, got ${actual}`);
+  }
+  if (typeof value === 'string') {
+    if (typeof schema.minLength === 'number' && value.length < schema.minLength) errors.push(`${path}: minLength ${schema.minLength}`);
+    if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) errors.push(`${path}: maxLength ${schema.maxLength}`);
+    if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern).test(value)) errors.push(`${path}: pattern mismatch`);
+  }
+  if (typeof value === 'number') {
+    if (typeof schema.minimum === 'number' && value < schema.minimum) errors.push(`${path}: minimum ${schema.minimum}`);
+    if (typeof schema.maximum === 'number' && value > schema.maximum) errors.push(`${path}: maximum ${schema.maximum}`);
+  }
+  if (Array.isArray(schema.required) && value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const key of schema.required as string[]) if (!(key in (value as object))) errors.push(`${path}.${key}: required`);
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const props = (schema.properties && typeof schema.properties === 'object' ? schema.properties : {}) as Record<string, JsonSchema>;
+    for (const [key, child] of Object.entries(props)) {
+      if (key in (value as object)) errors.push(...validateSchema((value as Record<string, unknown>)[key], child, `${path}.${key}`));
+    }
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(value as Record<string, unknown>)) {
+        if (!(key in props)) errors.push(`${path}.${key}: additional property not allowed`);
+      }
+    }
+  }
+  if (schema.items && Array.isArray(value)) {
+    value.forEach((item, i) => errors.push(...validateSchema(item, schema.items as JsonSchema, `${path}[${i}]`)));
+  }
   return errors;
 }
 function obligationsOf(policies: Policy[]): Obligation[] { return policies.flatMap(policy => policy.obligations ?? []); }
@@ -251,18 +406,43 @@ function resourceRefsFor(operation: Operation, capabilityId: string, input: unkn
 
 export class PolicyStore {
   private readonly rules: Policy[] = []; private revision = 0;
-  allow(input: PolicyInput): void { this.rules.push({ ...input, effect: 'allow' }); this.revision++; }
-  deny(input: PolicyInput): void { this.rules.push({ ...input, effect: 'deny' }); this.revision++; }
+  private readonly changeListeners = new Set<() => void>();
+  private notify(): void { for (const listener of this.changeListeners) listener(); }
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => { this.changeListeners.delete(listener); };
+  }
+  allow(input: PolicyInput): void { this.rules.push({ ...input, effect: 'allow' }); this.revision++; this.notify(); }
+  deny(input: PolicyInput): void { this.rules.push({ ...input, effect: 'deny' }); this.revision++; this.notify(); }
+  remove(id: string): boolean {
+    const idx = this.rules.findIndex(rule => rule.id === id);
+    if (idx === -1) return false;
+    this.rules.splice(idx, 1);
+    this.revision++;
+    this.notify();
+    return true;
+  }
+  replace(policy: Policy): void {
+    const idx = this.rules.findIndex(rule => rule.id === policy.id);
+    if (idx === -1) this.rules.push(policy);
+    else this.rules[idx] = policy;
+    this.revision++;
+    this.notify();
+  }
+  list(): Policy[] { return [...this.rules]; }
   version(): string { return `policy-${this.revision}`; }
   matching(request: AuthorizationRequest): Policy[] {
     const now = request.context.now ?? new Date();
     return this.rules.filter(rule => {
       const ops = Array.isArray(rule.operation) ? rule.operation : [rule.operation];
       const windowOpen = !rule.validDuring || (!rule.validDuring.startsAt || new Date(rule.validDuring.startsAt) <= now) && (!rule.validDuring.endsAt || new Date(rule.validDuring.endsAt) > now);
-      return ops.includes(request.operation) && rule.resource.id === request.resource.id && matchesPrincipal(rule.principal, request.subject) && matchesScope(rule.scope, request.scope) && (!rule.expiresAt || new Date(rule.expiresAt) > now) && windowOpen && (!rule.conditions || rule.conditions.every(condition => condition(request)));
+      return ops.includes(request.operation) && matchesResourcePattern(rule.resource.id, request.resource.id) && matchesPrincipal(rule.principal, request.subject) && matchesScope(rule.scope, request.scope) && (!rule.expiresAt || new Date(rule.expiresAt) > now) && windowOpen && (!rule.conditions || rule.conditions.every(condition => evaluateCondition(condition, request)));
     }).sort((a, b) => b.priority - a.priority);
   }
 }
+
+const defaultApproverPolicy: ApproverPolicy = ({ subject, approver }) =>
+  approver.authenticated && (approver.id === subject.id || (subject.type === 'agent' && approver.type === 'user'));
 
 export class CapabilityUI {
   readonly policy = new PolicyStore(); readonly receipts: ReceiptSink;
@@ -270,31 +450,92 @@ export class CapabilityUI {
   private readonly confirmationKey?: string;
   private readonly writeDeniedReceipts: WriteDeniedReceipts;
   private readonly summarizeResult: (context: ResultSummaryContext) => unknown | undefined;
+  private readonly persistence?: CupPersistence;
+  private readonly approverPolicy: ApproverPolicy;
+  private readonly strictDelegation: boolean;
   private readonly resources = new Map<string, Resource>(); private readonly capabilities = new Map<string, Capability>();
   private readonly delegations = new Map<string, DelegationGrant>(); private readonly prepared = new Map<string, Decision>();
   private readonly listeners = new Map<string, Set<(event: ResourceEvent) => void>>();
+  private readonly viewListeners = new Set<(event: ViewInvalidationEvent) => void>();
   private readonly actionTokens = new Map<string, { capability: string; subjectId: string; policyVersion: string; audience: string; expiresAt: number }>();
-  private readonly idempotency = new Map<string, Receipt>();
+  private readonly idempotency = new Map<string, { receipt: Receipt; result?: unknown }>();
+  private readonly rateLimitWindows = new Map<string, number[]>();
+  private readonly budgetSpent = new Map<string, number>();
+
   constructor(options: ReceiptSink | CapabilityUIOptions = {}) {
-    if ('append' in options) { this.receipts = options; this.clock = () => new Date(); this.nonce = randomUUID; this.writeDeniedReceipts = true; this.summarizeResult = defaultSummarizeResult; }
-    else {
+    if ('append' in options) {
+      this.receipts = options;
+      this.clock = () => new Date();
+      this.nonce = randomUUID;
+      this.writeDeniedReceipts = true;
+      this.summarizeResult = defaultSummarizeResult;
+      this.approverPolicy = defaultApproverPolicy;
+      this.strictDelegation = false;
+    } else {
       this.receipts = options.receipts ?? new MemoryReceiptSink();
       this.clock = options.clock ?? (() => new Date());
       this.nonce = options.nonce ?? randomUUID;
       this.confirmationKey = options.confirmationKey;
       this.writeDeniedReceipts = options.writeDeniedReceipts ?? true;
       this.summarizeResult = options.summarizeResult ?? defaultSummarizeResult;
+      this.persistence = options.persistence;
+      this.approverPolicy = options.approverPolicy ?? defaultApproverPolicy;
+      this.strictDelegation = options.strictDelegation ?? false;
+    }
+    this.policy.onChange(() => {
+      this.emitViewInvalidation({ type: 'policy_changed', policyVersion: this.policy.version(), at: this.clock().toISOString() });
+    });
+  }
+
+  private emitViewInvalidation(event: ViewInvalidationEvent): void {
+    for (const listener of this.viewListeners) listener(event);
+  }
+
+  /** Subscribe to policy, delegation, and resource changes that invalidate cached AuthorizedViews. */
+  subscribeView(callback: (event: ViewInvalidationEvent) => void): () => void {
+    this.viewListeners.add(callback);
+    return () => { this.viewListeners.delete(callback); };
+  }
+
+  /** Hydrate persisted resources, policies, and active delegations from CupPersistence into memory. */
+  async hydrate(): Promise<void> {
+    if (!this.persistence) return;
+    const [resources, policies, delegations] = await Promise.all([
+      this.persistence.resources(),
+      this.persistence.policies(),
+      this.persistence.delegations(),
+    ]);
+    for (const res of resources) {
+      if (!this.resources.has(res.id)) this.resources.set(res.id, res);
+    }
+    for (const pol of policies) {
+      this.policy.replace(pol);
+    }
+    for (const grant of delegations) {
+      this.delegations.set(grant.id, grant);
     }
   }
+
   register(resource: Resource | Capability): void {
     const registered = applyDeleteDefaults(resource);
     this.resources.set(registered.id, registered);
     if (registered.type === 'capability' && 'handler' in registered) this.capabilities.set(registered.id, registered);
+    if (this.persistence?.saveResource) void this.persistence.saveResource(registered).catch(() => {});
+    this.emitViewInvalidation({ type: 'resource_changed', policyVersion: this.policy.version(), resourceId: registered.id, at: this.clock().toISOString() });
   }
+
+  getResource(id: string): Resource | undefined { return this.resources.get(id); }
+  listResources(): Resource[] { return [...this.resources.values()]; }
+  listCapabilities(): Capability[] { return [...this.capabilities.values()]; }
+  listDelegations(subjectId?: string): DelegationGrant[] {
+    const now = this.clock();
+    return [...this.delegations.values()].filter(g => new Date(g.expiresAt) > now && (!subjectId || g.to.id === subjectId));
+  }
+
   /** Scrub stored receipts and cached idempotent results that reference a resource id. */
   scrubForResource(resourceId: string): Receipt[] {
-    for (const [key, receipt] of this.idempotency) {
-      if (receiptReferencesResource(receipt, resourceId)) this.idempotency.set(key, stripReceiptContent(receipt));
+    for (const [key, entry] of this.idempotency) {
+      if (receiptReferencesResource(entry.receipt, resourceId)) this.idempotency.set(key, { receipt: stripReceiptContent(entry.receipt) });
     }
     if ('scrubForResource' in this.receipts && typeof this.receipts.scrubForResource === 'function') {
       return this.receipts.scrubForResource(resourceId);
@@ -319,115 +560,349 @@ export class CapabilityUI {
   async authorize(request: AuthorizationRequest): Promise<Decision> {
     const requestId = request.requestId ?? this.nonce();
     if (!isKnownOperation(request.operation)) return { requestId, effect: 'deny', reasonCode: 'UNKNOWN_OPERATION', matchedPolicies: [], obligations: [], policyVersion: this.policy.version() };
+    const resourceObj = this.resources.get(request.resource.id);
+    if (resourceObj && request.context.sensitivityCeiling) {
+      if (SENSITIVITY_RANK[resourceObj.sensitivity] > SENSITIVITY_RANK[request.context.sensitivityCeiling]) {
+        return { requestId, effect: 'deny', reasonCode: 'SENSITIVITY_CEILING_EXCEEDED', matchedPolicies: [], obligations: [], policyVersion: this.policy.version() };
+      }
+    }
     const matched = this.policy.matching(request); const priority = matched[0]?.priority;
     const effective = priority === undefined ? [] : matched.filter(rule => rule.priority === priority);
     const denied = effective.some(rule => rule.effect === 'deny'); const allowed = effective.some(rule => rule.effect === 'allow');
     const reasonCode = denied ? 'EXPLICIT_DENY' : allowed ? 'ALLOWED' : request.subject.authenticated ? 'NO_MATCHING_ALLOW' : 'NO_ACCOUNT';
     return { requestId, effect: denied ? 'deny' : allowed ? 'allow' : 'deny', reasonCode, matchedPolicies: effective.map(rule => rule.id), obligations: obligationsOf(effective), policyVersion: this.policy.version(), expiresAt: effective.find(rule => rule.expiresAt)?.expiresAt };
   }
+
+  /** Dry-run authorization explanation without writing any receipts. */
+  async simulate(request: AuthorizationRequest): Promise<{ decision: Decision; matchedPolicies: Policy[]; matchingDelegations: DelegationGrant[] }> {
+    const decision = await this.authorize(request);
+    const matchedPolicies = this.policy.matching(request);
+    const matchingDelegations = this.activeDelegationsFor(request.subject.id, request.resource.id, request.operation, request.purpose, request.scope);
+    return { decision, matchedPolicies, matchingDelegations };
+  }
+
+  private activeDelegationsFor(subjectId: string, resourceId: string, operation: Operation, purpose?: string, scope?: Scope): DelegationGrant[] {
+    const now = this.clock();
+    return [...this.delegations.values()].filter(grant =>
+      grant.to.id === subjectId
+      && matchesResourcePattern(grant.capability, resourceId)
+      && grant.operations.includes(operation)
+      && new Date(grant.expiresAt) > now
+      && (!grant.purpose || !purpose || grant.purpose === purpose)
+      && matchesScope(grant.scope, scope)
+    );
+  }
+
+  private delegationChainFor(grant: DelegationGrant): string[] {
+    const chain: string[] = [grant.id];
+    let current = grant;
+    const seen = new Set<string>([grant.id]);
+    while (current.parentGrantId && !seen.has(current.parentGrantId)) {
+      seen.add(current.parentGrantId);
+      const parent = this.delegations.get(current.parentGrantId);
+      if (!parent) break;
+      chain.unshift(parent.id);
+      current = parent;
+    }
+    return chain;
+  }
+
   async discover(request: { subject: Subject; purpose?: string; context: RequestContext }): Promise<AuthorizedResource[]> {
     const output: AuthorizedResource[] = [];
-    for (const resource of this.resources.values()) { const d = await this.authorize({ subject: request.subject, operation: 'discover', resource, purpose: request.purpose, context: request.context }); if (d.effect === 'allow') output.push({ ref: { id: resource.id, version: resource.version }, visibility: 'listed', capabilities: [] }); }
+    for (const resource of this.resources.values()) {
+      const d = await this.authorize({ subject: request.subject, operation: 'discover', resource, purpose: request.purpose, context: request.context });
+      const delegated = d.effect !== 'allow' && d.reasonCode === 'NO_MATCHING_ALLOW'
+        && this.activeDelegationsFor(request.subject.id, resource.id, 'discover', request.purpose).length > 0;
+      if (d.effect === 'allow' || delegated) output.push({ ref: { id: resource.id, version: resource.version }, type: resource.type, visibility: 'listed', sensitivity: resource.sensitivity, description: resource.description, capabilities: [] });
+    }
     return output;
   }
+
   async project(request: { subject: Subject; goal?: string; context: RequestContext }): Promise<AuthorizedView> {
     const resources: AuthorizedResource[] = []; const capabilities: AuthorizedCapability[] = [];
     for (const resource of this.resources.values()) {
-      const discover = await this.authorize({ subject: request.subject, operation: 'discover', resource, purpose: request.context.purpose, context: request.context }); if (discover.effect !== 'allow') continue;
+      const discover = await this.authorize({ subject: request.subject, operation: 'discover', resource, purpose: request.context.purpose, context: request.context });
+      const delegatedAny = this.activeDelegationsFor(request.subject.id, resource.id, 'discover', request.context.purpose).length > 0
+        || this.activeDelegationsFor(request.subject.id, resource.id, 'read', request.context.purpose).length > 0;
+      if (discover.effect !== 'allow' && !(discover.reasonCode === 'NO_MATCHING_ALLOW' && delegatedAny)) continue;
       let visibility: Visibility = 'listed'; let schema: JsonSchema | undefined;
-      const inspect = await this.authorize({ subject: request.subject, operation: 'inspect', resource, purpose: request.context.purpose, context: request.context }); if (inspect.effect === 'allow') { visibility = 'inspectable'; schema = resource.schema; }
-      const read = await this.authorize({ subject: request.subject, operation: 'read', resource, purpose: request.context.purpose, context: request.context }); const fields = read.effect === 'allow' ? read.obligations.filter(obligation => obligation.type === 'redact').flatMap(obligation => obligation.fields).map(path => ({ path, readable: false, writable: false })) : undefined; if (read.effect === 'allow') { visibility = 'readable'; schema = resource.schema; }
-      resources.push({ ref: { id: resource.id, version: resource.version }, visibility, schema, fields, capabilities: [] });
+      const inspect = await this.authorize({ subject: request.subject, operation: 'inspect', resource, purpose: request.context.purpose, context: request.context });
+      if (inspect.effect === 'allow' || (inspect.reasonCode === 'NO_MATCHING_ALLOW' && this.activeDelegationsFor(request.subject.id, resource.id, 'inspect', request.context.purpose).length > 0)) {
+        visibility = 'inspectable'; schema = resource.schema;
+      }
+      const read = await this.authorize({ subject: request.subject, operation: 'read', resource, purpose: request.context.purpose, context: request.context });
+      const readDelegated = read.effect !== 'allow' && read.reasonCode === 'NO_MATCHING_ALLOW'
+        && this.activeDelegationsFor(request.subject.id, resource.id, 'read', request.context.purpose).length > 0;
+      const fields = read.effect === 'allow' ? read.obligations.filter(obligation => obligation.type === 'redact').flatMap(obligation => obligation.fields).map(path => ({ path, readable: false, writable: false })) : undefined;
+      if (read.effect === 'allow' || readDelegated) { visibility = 'readable'; schema = resource.schema; }
+      resources.push({ ref: { id: resource.id, version: resource.version }, type: resource.type, visibility, sensitivity: resource.sensitivity, description: resource.description, schema, metadata: resource.metadata, fields, capabilities: [] });
     }
     for (const capability of this.capabilities.values()) {
       const operation = capability.operation;
-      const d = await this.authorize({ subject: request.subject, operation, resource: capability, purpose: request.context.purpose, context: request.context });
+      let d = await this.authorize({ subject: request.subject, operation, resource: capability, purpose: request.context.purpose, context: request.context });
+      if (d.effect !== 'allow' && d.reasonCode === 'NO_MATCHING_ALLOW') {
+        const grants = this.activeDelegationsFor(request.subject.id, capability.id, operation, request.context.purpose);
+        if (grants.length > 0) {
+          d = { ...d, effect: 'allow', reasonCode: 'DELEGATED_ALLOW', matchedPolicies: grants.map(g => `delegation:${g.id}`) };
+        }
+      }
       if (d.effect === 'allow') {
         const actionToken = this.nonce(); const audience = request.context.channel ?? 'default';
         this.actionTokens.set(actionToken, { capability: capability.id, subjectId: request.subject.id, policyVersion: d.policyVersion, audience, expiresAt: this.clock().getTime() + 5 * 60_000 });
-        const authorized = { id: capability.id, operation: capability.operation, description: capability.description, inputSchema: capability.inputSchema, outputSchema: capability.outputSchema, risk: capability.risk, sideEffects: capability.sideEffects, confirmation: capability.confirmation, reversibility: capability.reversibility, obligations: d.obligations, actionToken };
+        const authorized: AuthorizedCapability = { id: capability.id, operation: capability.operation, description: capability.description, inputSchema: capability.inputSchema, outputSchema: capability.outputSchema, risk: capability.risk, sideEffects: capability.sideEffects, confirmation: capability.confirmation, reversibility: capability.reversibility, uiHints: capability.uiHints, obligations: d.obligations, actionToken };
         capabilities.push(authorized);
         const parent = resources.find(resource => resource.ref.id === capability.id); if (parent) parent.capabilities.push(authorized);
       }
     }
     return { viewId: this.nonce(), subjectId: request.subject.id, goal: request.goal, purpose: request.context.purpose, generatedAt: this.clock().toISOString(), policyVersion: this.policy.version(), resources, capabilities, globalObligations: [] };
   }
-  async read(request: { subject: Subject; resource: string; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; purpose?: string; context: RequestContext }): Promise<{ items: unknown[]; receiptId: string }> {
+
+  async read(request: { subject: Subject; resource: string; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; purpose?: string; delegation?: DelegationGrant; context: RequestContext }): Promise<{ items: unknown[]; receiptId: string; taintTags: string[] }> {
     const resource = this.resources.get(request.resource); if (!resource?.read) throw new Error('CUP_RESOURCE_NOT_READABLE');
-    const decision = await this.authorize({ subject: request.subject, operation: 'read', resource, scope: request.scope, purpose: request.purpose, context: request.context });
+    let decision = await this.authorize({ subject: request.subject, operation: 'read', resource, scope: request.scope, purpose: request.purpose, context: request.context });
+    let usedGrant: DelegationGrant | undefined;
+    if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW') {
+      if (request.delegation) {
+        const g = request.delegation;
+        if (this.delegations.get(g.id) === g && g.to.id === request.subject.id && matchesResourcePattern(g.capability, resource.id) && g.operations.includes('read') && new Date(g.expiresAt) > this.clock() && (!g.purpose || g.purpose === request.purpose) && matchesScope(g.scope, request.scope)) {
+          usedGrant = g;
+        }
+      } else {
+        usedGrant = this.activeDelegationsFor(request.subject.id, resource.id, 'read', request.purpose, request.scope)[0];
+      }
+      if (usedGrant) {
+        decision = { ...decision, effect: 'allow', reasonCode: 'DELEGATED_ALLOW', matchedPolicies: [`delegation:${usedGrant.id}`] };
+      }
+    }
     if (decision.effect !== 'allow') {
-      await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], decision });
+      await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: request.context.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], taint: request.context.taint, decision });
       throw new Error(`CUP_NOT_AUTHORIZED:${decision.reasonCode}`);
     }
     const raw = await resource.read({ subject: request.subject, query: request.query, fields: request.fields, scope: request.scope, context: request.context });
     const fields = decision.obligations.filter(o => o.type === 'redact').flatMap(o => o.fields); const items = raw.map(item => redactValue(item, fields));
-    const receipt = await this.record({ status: 'succeeded', actor: receiptActor(request.subject), capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], inputHash: hash({ query: request.query, fields: request.fields, scope: request.scope }, this.confirmationKey), decision });
-    return { items, receiptId: receipt.id };
+    const taintTags = [...new Set([...(resource.taintTags ?? []), ...(resource.sensitivity === 'restricted' ? ['restricted_data'] : [])])];
+    const receipt = await this.record({
+      status: 'succeeded',
+      actor: receiptActor(request.subject),
+      onBehalfOf: request.context.onBehalfOf,
+      delegationChain: usedGrant ? this.delegationChainFor(usedGrant) : undefined,
+      taint: taintTags.length ? taintTags : request.context.taint,
+      capability: resource.id,
+      operation: 'read',
+      resourceRefs: [{ id: resource.id }],
+      inputHash: hash({ query: request.query, fields: request.fields, scope: request.scope }, this.confirmationKey),
+      decision,
+    });
+    return { items, receiptId: receipt.id, taintTags };
   }
-  async prepare(request: { subject: Subject; capability: string; input: unknown; scope?: Scope; purpose?: string; context: RequestContext }): Promise<{ request: ExecutionRequest; inputHash: string; preview: { capability: string; input: unknown; sideEffects: string[] }; obligations: Obligation[] }> {
+
+  async prepare(request: { subject: Subject; capability: string; input: unknown; scope?: Scope; purpose?: string; context: RequestContext }): Promise<{ request: ExecutionRequest; inputHash: string; preview: { capability: string; input: unknown; sideEffects: string[]; risk: Risk; uiHints?: UiHints }; obligations: Obligation[] }> {
     const capability = this.capabilities.get(request.capability); if (!capability) throw new Error('CUP_CAPABILITY_NOT_FOUND');
     const errors = validateSchema(request.input, capability.inputSchema); if (errors.length) throw new Error(`CUP_INVALID_INPUT:${errors.join(';')}`);
     const operation = capability.operation;
-    const decision = await this.authorize({ ...request, operation, resource: capability, proposedInput: request.input });
+    let decision = await this.authorize({ ...request, operation, resource: capability, proposedInput: request.input });
+    if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW') {
+      const grant = this.activeDelegationsFor(request.subject.id, capability.id, operation, request.purpose, request.scope)[0];
+      if (grant) decision = { ...decision, effect: 'allow', reasonCode: 'DELEGATED_ALLOW', matchedPolicies: [`delegation:${grant.id}`] };
+    }
     if (decision.effect !== 'allow') throw new Error(`CUP_NOT_AUTHORIZED:${decision.reasonCode}`);
     const inputHash = canonicalConfirmationHash({ capability: capability.id, operation, input: request.input, policyVersion: decision.policyVersion }, this.confirmationKey);
-    this.prepared.set(decision.requestId, decision); return { request: { ...request, requestId: decision.requestId, operation, resource: capability }, inputHash, preview: { capability: capability.id, input: request.input, sideEffects: capability.sideEffects }, obligations: decision.obligations };
+    this.prepared.set(decision.requestId, decision);
+    if (this.persistence) {
+      void this.persistence.savePreparedAction({ requestId: decision.requestId, subjectId: request.subject.id, capabilityId: capability.id, inputHash, input: request.input, decision, policyVersion: decision.policyVersion }).catch(() => {});
+    }
+    return {
+      request: { ...request, requestId: decision.requestId, operation, resource: capability },
+      inputHash,
+      preview: { capability: capability.id, input: request.input, sideEffects: capability.sideEffects, risk: capability.risk, uiHints: capability.uiHints },
+      obligations: decision.obligations,
+    };
   }
-  async execute(request: ExecutionRequest): Promise<Receipt> {
+
+  private async verifyConfirmation(confirmation: Confirmation | undefined, inputHash: string, request: ExecutionRequest, capability: Capability): Promise<boolean> {
+    if (!confirmation || !hashesMatch(confirmation.inputHash, inputHash)) return false;
+    if (confirmation.confirmedBy === request.subject.id) return true;
+    if (confirmation.approverSubject && confirmation.approverSubject.id === confirmation.confirmedBy) {
+      return await this.approverPolicy({ subject: request.subject, approver: confirmation.approverSubject, capability, input: request.input });
+    }
+    return false;
+  }
+
+  async executeWithResult(request: ExecutionRequest): Promise<{ receipt: Receipt; result?: unknown }> {
     const capability = this.capabilities.get(request.capability);
     const actor = receiptActor(request.subject);
+    const onBehalfOf = request.onBehalfOf ?? request.context.onBehalfOf;
+    const taint = request.context.taint;
     const inputHash = capability
       ? canonicalConfirmationHash({ capability: capability.id, operation: capability.operation, input: request.input, policyVersion: this.policy.version() }, this.confirmationKey)
       : canonicalConfirmationHash({ capability: request.capability, operation: request.operation ?? 'execute', input: request.input, policyVersion: this.policy.version() }, this.confirmationKey);
-    if (!capability) return this.recordDenied({ status: 'denied', actor, capability: request.capability, operation: request.operation ?? 'execute', inputHash, decision: await this.authorize({ ...request, operation: request.operation ?? 'execute', resource: { id: request.capability } }) });
+    if (!capability) {
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: request.capability, operation: request.operation ?? 'execute', inputHash, decision: await this.authorize({ ...request, operation: request.operation ?? 'execute', resource: { id: request.capability } }) }) };
+    }
     const operation = capability.operation;
     const refs = resourceRefsFor(operation, capability.id, request.input);
     if (operation === 'move') {
       const body = asRecord(request.input);
       if (typeof body?.id !== 'string' || typeof body.toType !== 'string') {
-        return this.recordDenied({ status: 'denied', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_INPUT') });
+        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_INPUT') }) };
       }
     }
-    if (capability.idempotency === 'required' && !request.idempotencyKey) return this.recordDenied({ status: 'denied', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'IDEMPOTENCY_KEY_REQUIRED') });
-    if (request.actionToken) { const token = this.actionTokens.get(request.actionToken); if (!token || token.capability !== capability.id || token.subjectId !== request.subject.id || token.audience !== (request.context.channel ?? 'default') || token.policyVersion !== this.policy.version() || token.expiresAt <= this.clock().getTime()) return this.recordDenied({ status: 'denied', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_ACTION_TOKEN') }); }
-    if (request.idempotencyKey) { const key = `${request.subject.id}:${capability.id}:${request.idempotencyKey}`; const prior = this.idempotency.get(key); if (prior) return prior; }
+    if (capability.idempotency === 'required' && !request.idempotencyKey) return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'IDEMPOTENCY_KEY_REQUIRED') }) };
+    if (request.actionToken) {
+      const token = this.actionTokens.get(request.actionToken);
+      if (!token || token.capability !== capability.id || token.subjectId !== request.subject.id || token.audience !== (request.context.channel ?? 'default') || token.policyVersion !== this.policy.version() || token.expiresAt <= this.clock().getTime()) {
+        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_ACTION_TOKEN') }) };
+      }
+    }
+    if (request.idempotencyKey) {
+      const key = `${request.subject.id}:${capability.id}:${request.idempotencyKey}`;
+      const prior = this.idempotency.get(key);
+      if (prior) return prior;
+    }
     const delegated = !!request.delegation;
-    if (delegated && !this.validDelegation(request.delegation!, request, capability)) return this.recordDenied({ status: 'denied', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_DELEGATION') });
-    if (request.requestId && this.prepared.has(request.requestId) && this.prepared.get(request.requestId)?.policyVersion !== this.policy.version()) return this.recordDenied({ status: 'denied', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') });
-    const errors = validateSchema(request.input, capability.inputSchema); if (errors.length) return this.recordDenied({ status: 'denied', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_INPUT') });
+    if (delegated && !this.validDelegation(request.delegation!, request, capability)) {
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_DELEGATION') }) };
+    }
+    if (request.requestId && this.prepared.has(request.requestId) && this.prepared.get(request.requestId)?.policyVersion !== this.policy.version()) {
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
+    }
+    const errors = validateSchema(request.input, capability.inputSchema);
+    if (errors.length) {
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_INPUT') }) };
+    }
     let decision = await this.authorize({ ...request, operation, resource: capability, proposedInput: request.input });
-    if (decision.effect !== 'allow' && delegated && decision.reasonCode === 'NO_MATCHING_ALLOW') decision = { ...decision, effect: 'allow', reasonCode: 'DELEGATED_ALLOW', matchedPolicies: [`delegation:${request.delegation!.id}`] };
-    if (decision.effect !== 'allow') return this.recordDenied({ status: 'denied', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision });
+    let usedGrant = request.delegation;
+    if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW') {
+      if (!usedGrant) {
+        usedGrant = this.activeDelegationsFor(request.subject.id, capability.id, operation, request.purpose, request.scope)[0];
+      }
+      if (usedGrant && this.validDelegation(usedGrant, request, capability)) {
+        decision = { ...decision, effect: 'allow', reasonCode: 'DELEGATED_ALLOW', matchedPolicies: [`delegation:${usedGrant.id}`] };
+      }
+    }
+    if (decision.effect !== 'allow') {
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision }) };
+    }
+    // Enforce rate_limit and budget_cap obligations before execution
+    for (const obligation of decision.obligations) {
+      if (obligation.type === 'rate_limit') {
+        const key = `${request.subject.id}:${capability.id}`;
+        const nowMs = this.clock().getTime();
+        const recent = (this.rateLimitWindows.get(key) ?? []).filter(ts => nowMs - ts < obligation.windowMs);
+        if (recent.length >= obligation.maxCalls) {
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'RATE_LIMIT_EXCEEDED' } }) };
+        }
+        recent.push(nowMs);
+        this.rateLimitWindows.set(key, recent);
+      } else if (obligation.type === 'budget_cap') {
+        const key = `${request.subject.id}:${capability.id}`;
+        const units = request.context.budgetUnits ?? 1;
+        const spent = this.budgetSpent.get(key) ?? 0;
+        if (spent + units > obligation.maxUnits) {
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'BUDGET_EXCEEDED' } }) };
+        }
+        this.budgetSpent.set(key, spent + units);
+      }
+    }
     const requiresConfirmation = capability.confirmation !== 'none' || decision.obligations.some(obligation => obligation.type === 'preview_changes' || obligation.type === 'human_review' || obligation.type === 'require_confirmation');
-    if (requiresConfirmation && (!request.confirmation || !hashesMatch(request.confirmation.inputHash, inputHash) || request.confirmation.confirmedBy !== request.subject.id)) {
-      return this.recordDenied({ status: 'denied', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' } });
+    if (requiresConfirmation && !(await this.verifyConfirmation(request.confirmation, inputHash, request, capability))) {
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' } }) };
     }
+    const delegationChain = usedGrant ? this.delegationChainFor(usedGrant) : undefined;
+    const approvedBy = request.confirmation?.confirmedBy;
     try {
-      const result = await capability.handler(request.input, { ...request.context, requestId: decision.requestId, idempotencyKey: request.idempotencyKey, actorId: request.subject.id });
+      const result = await capability.handler(request.input, { ...request.context, requestId: decision.requestId, idempotencyKey: request.idempotencyKey, actorId: request.subject.id, signal: request.signal, onProgress: request.onProgress });
       const resultSummary = this.summarizeResult({ operation, capability: capability.id, status: 'succeeded', result });
-      const receipt = await this.record({ status: 'succeeded', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision, reversibleBy: capability.reversibility !== 'irreversible' ? capability.reverseCapability : undefined, resultSummary });
-      if (request.idempotencyKey) this.idempotency.set(`${request.subject.id}:${capability.id}:${request.idempotencyKey}`, receipt);
-      return receipt;
-    }
-    catch (error) {
+      const receipt = await this.record({ status: 'succeeded', actor, onBehalfOf, delegationChain, approvedBy, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision, reversibleBy: capability.reversibility !== 'irreversible' ? capability.reverseCapability : undefined, resultSummary });
+      if (request.requestId && this.persistence?.consumePreparedAction) {
+        void this.persistence.consumePreparedAction(request.requestId).catch(() => {});
+      }
+      if (request.idempotencyKey) this.idempotency.set(`${request.subject.id}:${capability.id}:${request.idempotencyKey}`, { receipt, result });
+      return { receipt, result };
+    } catch (error) {
       const result = { error: error instanceof Error ? error.message : 'unknown error' };
-      return this.record({ status: 'failed', actor, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, reasonCode: 'HANDLER_FAILED' }, resultSummary: this.summarizeResult({ operation, capability: capability.id, status: 'failed', result }) });
+      const receipt = await this.record({ status: 'failed', actor, onBehalfOf, delegationChain, approvedBy, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, reasonCode: 'HANDLER_FAILED' }, resultSummary: this.summarizeResult({ operation, capability: capability.id, status: 'failed', result }) });
+      return { receipt, result };
     }
   }
-  async delegate(request: { from: Subject; to: Subject; capability: string; operations: Operation[]; scope?: Scope; purpose?: string; expiresInMs: number }): Promise<DelegationGrant> {
-    const resource = this.resources.get(request.capability); if (!resource) throw new Error('CUP_RESOURCE_NOT_FOUND'); const d = await this.authorize({ subject: request.from, operation: 'delegate', resource, purpose: request.purpose, scope: request.scope, context: { purpose: request.purpose } }); if (d.effect !== 'allow') throw new Error(`CUP_NOT_AUTHORIZED:${d.reasonCode}`);
-    const grant: DelegationGrant = { id: this.nonce(), from: request.from, to: request.to, capability: request.capability, operations: request.operations, scope: request.scope, purpose: request.purpose, expiresAt: new Date(this.clock().getTime() + request.expiresInMs).toISOString() }; this.delegations.set(grant.id, grant); return grant;
+
+  async execute(request: ExecutionRequest): Promise<Receipt> {
+    const { receipt } = await this.executeWithResult(request);
+    return receipt;
   }
+
+  async delegate(request: { from: Subject; to: Subject; capability: string; operations: Operation[]; scope?: Scope; purpose?: string; expiresInMs: number; parentGrantId?: string; maxDepth?: number; enforceAttenuation?: boolean }): Promise<DelegationGrant> {
+    const resource = this.resources.get(request.capability);
+    if (!resource && !request.capability.includes('*')) throw new Error('CUP_RESOURCE_NOT_FOUND');
+    const targetRef: ResourceRef = resource ?? { id: request.capability };
+    const expiresAt = new Date(this.clock().getTime() + request.expiresInMs);
+    const requestedMaxDepth = request.maxDepth ?? 0;
+
+    if (request.parentGrantId) {
+      const parent = this.delegations.get(request.parentGrantId);
+      if (!parent || parent.to.id !== request.from.id || new Date(parent.expiresAt) <= this.clock()) {
+        throw new Error('CUP_NOT_AUTHORIZED:INVALID_PARENT_GRANT');
+      }
+      const parentDepth = parent.maxDepth ?? 0;
+      if (parentDepth <= 0 || requestedMaxDepth >= parentDepth) {
+        throw new Error('CUP_NOT_AUTHORIZED:DELEGATION_DEPTH_EXCEEDED');
+      }
+      if (!matchesResourcePattern(parent.capability, request.capability)) {
+        throw new Error('CUP_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
+      }
+      if (!request.operations.every(op => parent.operations.includes(op))) {
+        throw new Error('CUP_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
+      }
+      if (expiresAt.getTime() > new Date(parent.expiresAt).getTime()) {
+        throw new Error('CUP_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
+      }
+    } else {
+      const d = await this.authorize({ subject: request.from, operation: 'delegate', resource: targetRef, purpose: request.purpose, scope: request.scope, context: { purpose: request.purpose } });
+      if (d.effect !== 'allow') throw new Error(`CUP_NOT_AUTHORIZED:${d.reasonCode}`);
+      if (this.strictDelegation || request.enforceAttenuation) {
+        for (const op of request.operations) {
+          const check = await this.authorize({ subject: request.from, operation: op, resource: targetRef, purpose: request.purpose, scope: request.scope, context: { purpose: request.purpose } });
+          if (check.effect !== 'allow') throw new Error(`CUP_NOT_AUTHORIZED:ATTENUATION_VIOLATION:${op}`);
+        }
+      }
+    }
+
+    const grant: DelegationGrant = {
+      id: this.nonce(),
+      from: request.from,
+      to: request.to,
+      capability: request.capability,
+      operations: request.operations,
+      scope: request.scope,
+      purpose: request.purpose,
+      expiresAt: expiresAt.toISOString(),
+      parentGrantId: request.parentGrantId,
+      maxDepth: requestedMaxDepth,
+    };
+    this.delegations.set(grant.id, grant);
+    if (this.persistence) void this.persistence.appendDelegation(grant).catch(() => {});
+    this.emitViewInvalidation({ type: 'grant_added', policyVersion: this.policy.version(), grantId: grant.id, subjectId: grant.to.id, resourceId: grant.capability, at: this.clock().toISOString() });
+    return grant;
+  }
+
   /** Revoke a delegation grant. Any subsequent execute() using the grant will be denied. */
-  revokeGrant(grantId: string): void { this.delegations.delete(grantId); }
+  revokeGrant(grantId: string): void {
+    const existing = this.delegations.get(grantId);
+    this.delegations.delete(grantId);
+    if (this.persistence) void this.persistence.revokeGrant(grantId).catch(() => {});
+    this.emitViewInvalidation({ type: 'grant_revoked', policyVersion: this.policy.version(), grantId, subjectId: existing?.to.id, resourceId: existing?.capability, at: this.clock().toISOString() });
+  }
+
   async reverse(receiptId: string, request: Omit<ExecutionRequest, 'capability' | 'input'> & { capability?: string }): Promise<Receipt> {
     const original = this.receipts.all().find(receipt => receipt.id === receiptId);
     if (!original?.reversibleBy) return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: request.capability ?? 'unknown', operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: request.capability ?? 'unknown', input: { receiptId } }, 'RECEIPT_NOT_REVERSIBLE') });
     return this.execute({ ...request, capability: request.capability ?? original.reversibleBy, input: { receiptId, original: original.resultSummary }, context: { ...request.context, purpose: request.purpose ?? 'reverse' } });
   }
-  confirm(token: string, input: unknown, subjectId: string): Confirmation {
+
+  confirm(token: string, input: unknown, subjectId: string, approverSubject?: Subject): Confirmation {
     const action = this.actionTokens.get(token);
-    if (!action || action.subjectId !== subjectId || action.expiresAt <= this.clock().getTime()) throw new Error('INVALID_ACTION_TOKEN');
+    if (!action || action.expiresAt <= this.clock().getTime()) throw new Error('INVALID_ACTION_TOKEN');
+    if (action.subjectId !== subjectId && (!approverSubject || approverSubject.id !== subjectId)) throw new Error('INVALID_ACTION_TOKEN');
     const capability = this.capabilities.get(action.capability);
     return {
       inputHash: canonicalConfirmationHash({
@@ -437,8 +912,10 @@ export class CapabilityUI {
         policyVersion: action.policyVersion,
       }, this.confirmationKey),
       confirmedBy: subjectId,
+      approverSubject,
     };
   }
+
   async subscribe(request: { subject: Subject; resource: string; events: string[]; context: RequestContext }): Promise<Subscription> {
     const resource = this.resources.get(request.resource); if (!resource) throw new Error('CUP_RESOURCE_NOT_FOUND');
     const decision = await this.authorize({ subject: request.subject, operation: 'read', resource, context: request.context });
@@ -452,7 +929,7 @@ export class CapabilityUI {
   }
   publish(event: ResourceEvent): void { for (const listener of this.listeners.get(event.resource.id) ?? []) listener(event); }
   private validDelegation(grant: DelegationGrant, request: ExecutionRequest, capability: Capability): boolean {
-    return this.delegations.get(grant.id) === grant && grant.to.id === request.subject.id && grant.capability === request.capability && grant.operations.includes(capability.operation) && new Date(grant.expiresAt) > this.clock() && (!grant.purpose || grant.purpose === request.purpose) && matchesScope(grant.scope, request.scope);
+    return this.delegations.get(grant.id) === grant && grant.to.id === request.subject.id && matchesResourcePattern(grant.capability, capability.id) && grant.operations.includes(capability.operation) && new Date(grant.expiresAt) > this.clock() && (!grant.purpose || grant.purpose === request.purpose) && matchesScope(grant.scope, request.scope);
   }
   private denial(request: ExecutionRequest, reasonCode: string): Decision { return { requestId: request.requestId ?? this.nonce(), effect: 'deny', reasonCode, matchedPolicies: [], obligations: [], policyVersion: this.policy.version() }; }
   private shouldWriteDenied(context: DeniedReceiptContext): boolean {
@@ -488,6 +965,7 @@ export interface RendererAdapter<T> { render(view: AuthorizedView, target: T): u
 export interface CapabilityUIOptions {
   registry?: Array<Resource | Capability>;
   receipts?: ReceiptSink;
+  persistence?: CupPersistence;
   clock?: Clock;
   nonce?: NonceProvider;
   /** HMAC key for confirmation hashes. When omitted, CUP falls back to plain SHA-256 (brute-forceable for short inputs). */
@@ -496,6 +974,10 @@ export interface CapabilityUIOptions {
   writeDeniedReceipts?: WriteDeniedReceipts;
   /** Host hook for receipt result summaries. Default drops delete bodies and keeps ids/counts only. */
   summarizeResult?: (context: ResultSummaryContext) => unknown | undefined;
+  /** Custom policy deciding whether an approverSubject may confirm a prepared action for another subject (e.g. human approving agent). */
+  approverPolicy?: ApproverPolicy;
+  /** When true, delegate() requires `from` to hold every delegated operation, not just `delegate`. */
+  strictDelegation?: boolean;
 }
 export function createCapabilityUI(options: CapabilityUIOptions = {}): CapabilityUI { const cup = new CapabilityUI(options); for (const item of options.registry ?? []) cup.register(item); return cup; }
 /** Convenience: creates a CapabilityUI and documents that the policy starts closed. Use this at the top of host setup to make the deny-by-default guarantee explicit. */
@@ -544,6 +1026,11 @@ export const conditions = {
   domainIs: (domain: string): Condition => request => (request.proposedInput as Record<string, unknown> | undefined)?.domain === domain,
   queryContainsNoSecrets: (patterns: string[] = ['password', 'token', 'secret']): Condition => request => { const value = JSON.stringify(request.proposedInput ?? request.context).toLowerCase(); return patterns.every(pattern => !value.includes(pattern.toLowerCase())); },
   inputFieldEquals: (field: string, expected: unknown): Condition => request => (request.proposedInput as Record<string, unknown> | undefined)?.[field] === expected,
+  /** Declarative (serializable) condition helpers */
+  inputPrefix: (field: string, prefix: string): DeclarativeCondition => ({ field: `input.${field}`, op: 'prefix', value: prefix }),
+  inputEq: (field: string, value: unknown): DeclarativeCondition => ({ field: `input.${field}`, op: 'eq', value }),
+  taintAbsent: (tag: string): DeclarativeCondition => ({ field: 'context.taint', op: 'absent', value: tag }),
+  taintPresent: (tag: string): DeclarativeCondition => ({ field: 'context.taint', op: 'present', value: tag }),
 };
 
 export const requireConfirmation = (mode: ConfirmationMode = 'explicit'): Obligation => ({ type: 'require_confirmation', mode });
@@ -551,6 +1038,8 @@ export const writeReceipt = (): Obligation => ({ type: 'write_receipt' });
 export const redact = (fields: string[]): Obligation => ({ type: 'redact', fields });
 export const previewChanges = (): Obligation => ({ type: 'preview_changes' });
 export const requireHumanReview = (): Obligation => ({ type: 'human_review' });
+export const rateLimit = (maxCalls: number, windowMs: number): Obligation => ({ type: 'rate_limit', maxCalls, windowMs });
+export const budgetCap = (maxUnits: number): Obligation => ({ type: 'budget_cap', maxUnits });
 
 export interface MCPRequest { jsonrpc: '2.0'; id?: string | number; method: string; params?: Record<string, unknown>; }
 export interface MCPResponse { jsonrpc: '2.0'; id?: string | number; result?: unknown; error?: { code: number; message: string }; }
