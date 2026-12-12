@@ -2,10 +2,10 @@ import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 
 const config: Config = {
-  title: 'Capability UI Protocol',
+  title: 'Grantbound',
   tagline: 'Agent-neutral permissions for data, tools, and generated interfaces',
   favicon: 'img/favicon.ico',
-  url: 'https://capability-ui.github.io',
+  url: 'https://grantbound.github.io',
   baseUrl: '/Capability-UI/',
   organizationName: 'Capability-UI',
   projectName: 'Capability-UI',
@@ -28,7 +28,7 @@ const config: Config = {
   ],
   themeConfig: {
     navbar: {
-      title: 'CUP',
+      title: 'Grantbound',
       items: [
         { type: 'docSidebar', sidebarId: 'developerSidebar', position: 'left', label: 'Documentation' },
         { href: 'https://github.com/Capability-UI/Capability-UI', label: 'GitHub', position: 'right' },

@@ -10,18 +10,18 @@ import TabItem from '@theme/TabItem';
 
 # Receipts and audit records
 
-A receipt records what CUP decided and what happened afterward. It is useful to the client that needs to explain a failure, the operator investigating an incident, and the person reviewing an external action.
+A receipt records what Grantbound decided and what happened afterward. It is useful to the client that needs to explain a failure, the operator investigating an incident, and the person reviewing an external action.
 
 ## Use the in-memory sink in tests
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, inMemoryReceipts } from '@capability-ui/core';
+import { Grantbound, inMemoryReceipts } from '@grantbound/core';
 
 const receipts = inMemoryReceipts();
-const cup = new CapabilityUI(receipts);
+const grantbound = new Grantbound(receipts);
 
 console.log(receipts.all());
 ```
@@ -46,7 +46,7 @@ console.log(receipts.all());
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.queryReceipts --args '{}'
 ```
 
@@ -84,14 +84,14 @@ New receipts always set `operation`. Older stored rows may omit it; read `receip
 
 Receipts never store the raw input payload. `resultSummary` is produced by `summarizeResult` (default: no summary for `delete`, otherwise ids and counts only). Pass `confirmationKey` so `inputHash` is HMAC-SHA256. Plain SHA-256 is only used when no key is configured and is weak for short inputs.
 
-On a hard delete, call `cup.scrubForResource(resourceId)` or `scrubReceiptsForResource(receipts, resourceId)` to keep id, operation, actor, timestamps, and status while dropping summaries and confirmation material. That path also scrubs cached idempotent receipts.
+On a hard delete, call `grantbound.scrubForResource(resourceId)` or `scrubReceiptsForResource(receipts, resourceId)` to keep id, operation, actor, timestamps, and status while dropping summaries and confirmation material. That path also scrubs cached idempotent receipts.
 
 ## Durable sink
 
 Implement `ReceiptSink` with a database or append-only log:
 
 ```ts
-import { type Receipt, type ReceiptSink } from '@capability-ui/core';
+import { type Receipt, type ReceiptSink } from '@grantbound/core';
 
 class DatabaseReceiptSink implements ReceiptSink {
   async append(receipt: Receipt): Promise<void> {
@@ -118,4 +118,4 @@ Use append-only permissions, server timestamps, retention rules, and access cont
 
 ## Denial receipts
 
-CUP records denials for missing confirmation, invalid input, stale policy, invalid delegation, explicit policy denial, and unauthenticated `read`/`execute` with no matching allow (`NO_ACCOUNT`). Authenticated subjects with no matching allow still see `NO_MATCHING_ALLOW`. Public guest allows are unchanged. Denied receipts omit the payload and result, and record unauthenticated actors as `anonymous`. SQL stores upsert that actor into `cup_subjects` in the same transaction as the receipt so a signed-in caller with no prior subject row still persists. Set `writeDeniedReceipts: false` (or a sampling function) if the host must rate-limit guest denials. A failure to persist a denied receipt is logged and never replaces `CUP_NOT_AUTHORIZED`.
+Grantbound records denials for missing confirmation, invalid input, stale policy, invalid delegation, explicit policy denial, and unauthenticated `read`/`execute` with no matching allow (`NO_ACCOUNT`). Authenticated subjects with no matching allow still see `NO_MATCHING_ALLOW`. Public guest allows are unchanged. Denied receipts omit the payload and result, and record unauthenticated actors as `anonymous`. SQL stores upsert that actor into `gb_subjects` in the same transaction as the receipt so a signed-in caller with no prior subject row still persists. Set `writeDeniedReceipts: false` (or a sampling function) if the host must rate-limit guest denials. A failure to persist a denied receipt is logged and never replaces `GB_NOT_AUTHORIZED`.

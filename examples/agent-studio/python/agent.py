@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PydanticAI agent that calls CUP through JSON-RPC MCP."""
+"""PydanticAI agent that calls Grantbound through JSON-RPC MCP."""
 
 from __future__ import annotations
 
@@ -17,13 +17,13 @@ SYSTEM_PROMPT = """You are the Keel floor copilot. Harbor is a warehouse.
 
 When they ask for a dashboard or KPIs, emit only stat surfaces. When they ask for a briefing, count sheet, worklist, or submit desk, invent a layout from the authorized view (custom titles, column subsets, cards vs tables). Do not only reuse the green shortcut chips.
 
-You may only change data by calling CUP MCP tools. The canvas is not a security boundary.
+You may only change data by calling Grantbound MCP tools. The canvas is not a security boundary.
 After tools run, summarize the receipt status. If a tool is denied, explain the reason code
 and do not pretend the write succeeded.
 
-When they ask to see, add, or build UI, emit a fenced cup-ui JSON block after a short reply:
+When they ask to see, add, or build UI, emit a fenced grantbound-ui JSON block after a short reply:
 
-```cup-ui
+```grantbound-ui
 {"op":"upsert","surfaces":[{"id":"table:products-low","title":"Below reorder","kind":"table","resourceId":"inventory.products","filter":"belowReorder"}]}
 ```
 
@@ -42,7 +42,7 @@ Use inventory.submitPurchaseOrder only when they clearly ask to send the order.
 Use inventory.adjust for count corrections.
 """
 
-CUP_UI_RE = re.compile(r"```cup-ui\s*([\s\S]*?)```", re.IGNORECASE)
+CUP_UI_RE = re.compile(r"```grantbound-ui\s*([\s\S]*?)```", re.IGNORECASE)
 
 
 @dataclass
@@ -116,27 +116,27 @@ def build_agent(model_name: str, api_key: str, base_url: str | None):
 
     @agent.tool
     async def cup_list_resources(ctx: RunContext[CupClient]) -> str:
-        """List CUP resources this principal may discover."""
+        """List Grantbound resources this principal may discover."""
         result = await ctx.deps.call("resources/list")
         return json.dumps(result, indent=2)
 
     @agent.tool
     async def cup_read_resource(ctx: RunContext[CupClient], uri: str) -> str:
-        """Read a CUP resource. uri looks like cup://inventory.products."""
-        if not uri.startswith("cup://"):
-            uri = f"cup://{uri}"
+        """Read a Grantbound resource. uri looks like grantbound://inventory.products."""
+        if not uri.startswith("grantbound://"):
+            uri = f"grantbound://{uri}"
         result = await ctx.deps.call("resources/read", {"uri": uri})
         return json.dumps(result, indent=2)
 
     @agent.tool
     async def cup_list_tools(ctx: RunContext[CupClient]) -> str:
-        """List CUP capabilities the principal may execute."""
+        """List Grantbound capabilities the principal may execute."""
         result = await ctx.deps.call("tools/list", {"goal": "manage inventory"})
         return json.dumps(result, indent=2)
 
     @agent.tool
     async def cup_call_tool(ctx: RunContext[CupClient], name: str, arguments_json: str) -> str:
-        """Execute a CUP capability. arguments_json is a JSON object. Confirmation is bound automatically."""
+        """Execute a Grantbound capability. arguments_json is a JSON object. Confirmation is bound automatically."""
         arguments = json.loads(arguments_json or "{}")
         result = await ctx.deps.call(
             "tools/call",
@@ -179,10 +179,10 @@ async def handle(request: dict[str, Any]) -> dict[str, Any]:
     message = str(request.get("message") or "")
     surfaces = request.get("surfaces") if isinstance(request.get("surfaces"), list) else []
     mcp_url = os.environ.get("CUP_MCP_URL") or "http://127.0.0.1:8784/mcp"
-    cup = CupClient(url=mcp_url, subject_id=subject_id)
+    grantbound = CupClient(url=mcp_url, subject_id=subject_id)
 
     if not api_key:
-        listing = await cup.call("tools/list", {"goal": "manage inventory"})
+        listing = await grantbound.call("tools/list", {"goal": "manage inventory"})
         tools = listing.get("tools") if isinstance(listing, dict) else listing
         names = [item.get("name") for item in tools] if isinstance(tools, list) else []
         return {
@@ -197,12 +197,12 @@ async def handle(request: dict[str, Any]) -> dict[str, Any]:
         f"{message}\n\n"
         f"Authorized view: {view_brief(request.get('view'))}\n"
         f"Current canvas: {json.dumps(surfaces)}\n"
-        "If they want to see data, add UI. If they want a count or PO change, call CUP tools."
+        "If they want to see data, add UI. If they want a count or PO change, call Grantbound tools."
     )
 
     try:
         agent = build_agent(model_name, api_key, base_url or None)
-        result = await agent.run(prompt, deps=cup)
+        result = await agent.run(prompt, deps=grantbound)
         text = getattr(result, "output", None) or getattr(result, "data", None) or str(result)
         cleaned, next_surfaces = apply_cup_ui(str(text), surfaces)
         return {"text": cleaned, "surfaces": next_surfaces}

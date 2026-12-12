@@ -1,7 +1,7 @@
 import {
   defineCapability,
   type Capability,
-  type CapabilityUI,
+  type Grantbound,
   type ConfirmationMode,
   type JsonSchema,
   type MCPRequest,
@@ -66,11 +66,11 @@ function normalizeList<T>(value: unknown, key: string): T[] {
 }
 
 /**
- * Mount a remote MCP server onto a CUP instance under `<namespace>.*`.
+ * Mount a remote MCP server onto a Grantbound instance under `<namespace>.*`.
  * Call `mounted.sync()` (or `await mountMCPAsync(...)`) to discover remote tools
- * and resources and register them as deny-by-default CUP capabilities/resources.
+ * and resources and register them as deny-by-default Grantbound capabilities/resources.
  */
-export function mountMCP(cup: CapabilityUI, remote: MCPRemote, options: MountMCPOptions): MountedRemote {
+export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: MountMCPOptions): MountedRemote {
   if (!options.namespace || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(options.namespace)) throw new Error('INVALID_MCP_NAMESPACE');
   const capabilities: Capability[] = [];
   const resources: Resource[] = [];
@@ -104,7 +104,7 @@ export function mountMCP(cup: CapabilityUI, remote: MCPRemote, options: MountMCP
         uiHints: { group: `mcp:${options.namespace}`, previewFormat: 'json' },
         handler: async (input, context) => remote.callTool(toolName, input, context as Record<string, unknown>),
       });
-      cup.register(cap);
+      grantbound.register(cap);
       capabilities.push(cap);
     }
 
@@ -126,7 +126,7 @@ export function mountMCP(cup: CapabilityUI, remote: MCPRemote, options: MountMCP
           return Array.isArray(result) ? result : [result];
         },
       };
-      cup.register(res);
+      grantbound.register(res);
       resources.push(res);
     }
     return { capabilities: [...capabilities], resources: [...resources] };
@@ -135,8 +135,8 @@ export function mountMCP(cup: CapabilityUI, remote: MCPRemote, options: MountMCP
   return { namespace: options.namespace, remote, capabilities, resources, sync };
 }
 
-export async function mountMCPAsync(cup: CapabilityUI, remote: MCPRemote, options: MountMCPOptions): Promise<MountedRemote> {
-  const mounted = mountMCP(cup, remote, options);
+export async function mountMCPAsync(grantbound: Grantbound, remote: MCPRemote, options: MountMCPOptions): Promise<MountedRemote> {
+  const mounted = mountMCP(grantbound, remote, options);
   await mounted.sync();
   return mounted;
 }

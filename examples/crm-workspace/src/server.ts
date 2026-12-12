@@ -3,7 +3,7 @@ import { startExampleHost } from '../../shared/host.ts';
 import { createCrmWorkspace, crmDatabaseFile } from './domain.ts';
 
 const app = await createCrmWorkspace({ databaseFile: crmDatabaseFile() });
-export const { cup } = app;
+export const { grantbound } = app;
 
 const { port } = await startExampleHost(app, {
   port: Number(process.env.PORT ?? 8782),

@@ -16,7 +16,7 @@ The default Cursor base image already provides Node 22, `git`, and `curl`, so no
 
 `install` runs `bash .cursor/install.sh` after checkout. It is idempotent (a second run reports `up to date`):
 
-1. `npm install` then `npm run build` for the core (produces `dist/`, needed by the `cup` bin and by the site's `file:../Capability-UI` dependency).
+1. `npm install` then `npm run build` for the core (produces `dist/`, needed by the `grantbound` bin and by the site's `file:../Capability-UI` dependency).
 2. `npm install --prefix examples`.
 3. If a sibling `Website` repo is checked out (`../Website`), `npm install` and `npm run build` (Astro) there. The step is skipped cleanly when the site is absent, so setup stays valid without it.
 

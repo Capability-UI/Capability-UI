@@ -403,7 +403,7 @@ function renderFloor() {
   const clear = $('clear-floor');
   clear.hidden = state.surfaces.length === 0;
   if (!state.surfaces.length) {
-    lede.textContent = 'This floor starts empty. Ask the copilot for a table, form, cards, stats, or a whole dashboard. CUP still decides what this shift can see and run.';
+    lede.textContent = 'This floor starts empty. Ask the copilot for a table, form, cards, stats, or a whole dashboard. Grantbound still decides what this shift can see and run.';
     floor.replaceChildren();
     const empty = document.createElement('div');
     empty.className = 'empty';
@@ -502,16 +502,16 @@ async function boot() {
     render();
   });
   document.querySelector('.top a').setAttribute('href', href('/explorer.html'));
-  $('openai-base').value = localStorage.getItem('cup.openai.base') ?? state.meta.model.baseUrl;
-  $('openai-model').value = localStorage.getItem('cup.openai.model') ?? state.meta.model.model;
+  $('openai-base').value = localStorage.getItem('grantbound.openai.base') ?? state.meta.model.baseUrl;
+  $('openai-model').value = localStorage.getItem('grantbound.openai.model') ?? state.meta.model.model;
   welcomeChat();
   $('chat-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const message = $('chat-input').value.trim();
     if (!message) return;
     $('chat-input').value = '';
-    localStorage.setItem('cup.openai.base', $('openai-base').value);
-    localStorage.setItem('cup.openai.model', $('openai-model').value);
+    localStorage.setItem('grantbound.openai.base', $('openai-base').value);
+    localStorage.setItem('grantbound.openai.model', $('openai-model').value);
     await ask(message);
   });
   $('clear-floor').addEventListener('click', () => {

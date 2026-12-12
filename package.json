@@ -1,5 +1,5 @@
 {
-  "name": "@capability-ui/core",
+  "name": "@grantbound/core",
   "version": "0.3.0",
   "description": "Agent-neutral capability, policy, projection, and guarded execution core for generative interfaces.",
   "type": "module",
@@ -12,7 +12,8 @@
     }
   },
   "bin": {
-    "cup": "./dist/src/bin/cup.js"
+    "grantbound": "./dist/src/bin/grantbound.js",
+    "gb": "./dist/src/bin/grantbound.js"
   },
   "files": [
     "dist/src",

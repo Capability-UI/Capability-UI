@@ -1,27 +1,27 @@
 ---
 id: mcp-server
-title: Expose CUP through MCP
+title: Expose Grantbound through MCP
 sidebar_label: MCP server
-description: Map CUP-controlled resources and capabilities to MCP JSON-RPC methods.
+description: Map Grantbound-controlled resources and capabilities to MCP JSON-RPC methods.
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-# Expose CUP through MCP
+# Expose Grantbound through MCP
 
-The reference package includes a dependency-free JSON-RPC MCP server profile. It maps MCP methods to CUP operations. MCP carries the request. CUP remains responsible for the authorization decision.
+The reference package includes a dependency-free JSON-RPC MCP server profile. It maps MCP methods to Grantbound operations. MCP carries the request. Grantbound remains responsible for the authorization decision.
 
 ## Create a server
 
 ```ts
-import { CapabilityUI, createMCPServer, subject } from '@capability-ui/core';
+import { Grantbound, createMCPServer, subject } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 
 const mcp = createMCPServer({
-  cup,
-  name: 'acme-cup-server',
+  grantbound,
+  name: 'acme-grantbound-server',
   authenticate: async request => {
     // Replace this with token verification in the transport host.
     const token = request.params?.token;
@@ -31,7 +31,7 @@ const mcp = createMCPServer({
 });
 ```
 
-The authentication callback returns a CUP subject. It should verify the transport credential, bind the session to a tenant, and reject invalid sessions before the request reaches data or tools.
+The authentication callback returns a Grantbound subject. It should verify the transport credential, bind the session to a tenant, and reject invalid sessions before the request reaches data or tools.
 
 ## Initialize
 
@@ -51,11 +51,11 @@ The authentication callback returns a CUP subject. It should verify the transpor
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin init
+grantbound --host ./dist/setup.js --subject user:admin init
 ```
 
 </TabItem>
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
 const response = await mcp.handle({
@@ -90,16 +90,16 @@ The server advertises resources and tools. It also advertises subscriptions in t
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --purpose support-review --context '{"workspace":"acme"}' \
   resources list
 ```
 
 </TabItem>
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-await cup.discover({
+await grantbound.discover({
   subject: maya,
   purpose: 'support-review',
   context: { workspace: 'acme', purpose: 'support-review' },
@@ -109,7 +109,7 @@ await cup.discover({
 </TabItem>
 </Tabs>
 
-`resources/list` calls CUP discovery. It does not return records. The client must call `resources/read` and pass a resource URI.
+`resources/list` calls Grantbound discovery. It does not return records. The client must call `resources/read` and pass a resource URI.
 
 ## Read through MCP
 
@@ -123,7 +123,7 @@ await cup.discover({
   "method": "resources/read",
   "params": {
     "subjectId": "user:maya",
-    "uri": "cup://support.tickets",
+    "uri": "grantbound://support.tickets",
     "context": { "workspace": "acme", "purpose": "support-review" }
   }
 }
@@ -133,16 +133,16 @@ await cup.discover({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --purpose support-review --context '{"workspace":"acme"}' \
-  resources read cup://support.tickets
+  resources read grantbound://support.tickets
 ```
 
 </TabItem>
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-await cup.read({
+await grantbound.read({
   subject: maya,
   resource: 'support.tickets',
   purpose: 'support-review',
@@ -153,7 +153,7 @@ await cup.read({
 </TabItem>
 </Tabs>
 
-The reference profile maps the URI to a CUP resource ID and returns the CUP read result, including its receipt ID.
+The reference profile maps the URI to a Grantbound resource ID and returns the Grantbound read result, including its receipt ID.
 
 ## List and call tools
 
@@ -191,26 +191,26 @@ The reference profile maps the URI to a CUP resource ID and returns the CUP read
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --goal "review support tickets" --purpose support-review \
   --context '{"workspace":"acme"}' tools list
 
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --purpose support-review --context '{"workspace":"acme"}' \
   tools call tickets.create --args '{"title":"Follow up"}' --confirm
 ```
 
 </TabItem>
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-await cup.project({
+await grantbound.project({
   subject: maya,
   goal: 'review support tickets',
   context: { workspace: 'acme', purpose: 'support-review' },
 });
 
-await cup.execute({
+await grantbound.execute({
   subject: maya,
   capability: 'tickets.create',
   input: { title: 'Follow up' },
@@ -222,10 +222,10 @@ await cup.execute({
 </TabItem>
 </Tabs>
 
-`tools/list` uses an authorized CUP view. `tools/call` still calls CUP execution directly. A tool that is absent from the list can still be denied if a caller sends its name manually.
+`tools/list` uses an authorized Grantbound view. `tools/call` still calls Grantbound execution directly. A tool that is absent from the list can still be denied if a caller sends its name manually.
 
 ## MCP errors
 
-Unknown methods return JSON-RPC `-32601`. Authentication, policy, validation, and handler failures return a JSON-RPC `-32000` response with the CUP reason embedded in the message. A production profile may map reason codes into a stable public error schema.
+Unknown methods return JSON-RPC `-32601`. Authentication, policy, validation, and handler failures return a JSON-RPC `-32000` response with the Grantbound reason embedded in the message. A production profile may map reason codes into a stable public error schema.
 
-The same methods are available from the [CUP CLI](cli). Use that when a person or script should issue Path A operations without an MCP agent.
+The same methods are available from the [Grantbound CLI](cli). Use that when a person or script should issue Path A operations without an MCP agent.

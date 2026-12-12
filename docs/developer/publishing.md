@@ -1,6 +1,6 @@
-# Publishing `@capability-ui/core`
+# Publishing `@grantbound/core`
 
-Until the package is on the public npm registry, `0.3.0` is published to GitHub Packages under the `Capability-UI` org (`@capability-ui` scope). The tarball is MIT-licensed. Visibility is `restricted`, so consumers authenticate with a GitHub PAT that can read packages.
+Until the package is on the public npm registry, `0.3.0` is published to GitHub Packages under the `Capability-UI` org (`@grantbound` scope). The tarball is MIT-licensed. Visibility is `restricted`, so consumers authenticate with a GitHub PAT that can read packages.
 
 ## Package layout
 
@@ -8,12 +8,12 @@ Until the package is on the public npm registry, `0.3.0` is published to GitHub 
 
 - `main` / `exports.import`: `dist/src/index.js`
 - `exports.types`: `dist/src/index.d.ts`
-- `bin.cup`: `dist/src/bin/cup.js`
+- `bin.grantbound`: `dist/src/bin/grantbound.js`
 - `files`: `dist/src`, `sql`, `README.md`, `LICENSE` (tests under `dist/test` are not published)
 - `publishConfig.registry`: `https://npm.pkg.github.com`
 - `publishConfig.access`: `restricted`
 
-`prepack` runs `npm run build` so `npm pack` and `npm publish` always emit `dist/` first. Do not put tokens in `.npmrc`. The committed `.npmrc` only scopes `@capability-ui` to GitHub Packages.
+`prepack` runs `npm run build` so `npm pack` and `npm publish` always emit `dist/` first. Do not put tokens in `.npmrc`. The committed `.npmrc` only scopes `@grantbound` to GitHub Packages.
 
 ## Publish from CI
 
@@ -47,19 +47,19 @@ Use a PAT with `read:packages` (and SSO authorized for the `Capability-UI` org i
 
 ```ini
 # .npmrc
-@capability-ui:registry=https://npm.pkg.github.com
+@grantbound:registry=https://npm.pkg.github.com
 //npm.pkg.github.com/:_authToken=TOKEN
 ```
 
 ```bash
-npm i @capability-ui/core@0.3.0
+npm i @grantbound/core@0.3.0
 ```
 
 Equivalent environment-based auth:
 
 ```bash
 export NODE_AUTH_TOKEN=TOKEN
-npm i @capability-ui/core@0.3.0
+npm i @grantbound/core@0.3.0
 ```
 
 Package URL after the first successful publish: `https://github.com/orgs/Capability-UI/packages/npm/package/core`.

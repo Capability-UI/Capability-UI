@@ -1,18 +1,18 @@
 ---
 id: mental-model
-title: The CUP mental model
+title: The Grantbound mental model
 sidebar_label: Mental model
-description: Understand the objects and decisions that make up CUP.
+description: Understand the objects and decisions that make up Grantbound.
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-# The CUP mental model
+# The Grantbound mental model
 
-CUP separates five concerns that applications often mix together.
+Grantbound separates five concerns that applications often mix together.
 
-| Concern | CUP object | Question it answers |
+| Concern | Grantbound object | Question it answers |
 | --- | --- | --- |
 | Identity | `Subject` | Who is making this request? |
 | Thing being accessed | `Resource` | What data, service, agent, workflow, or view exists? |
@@ -20,17 +20,17 @@ CUP separates five concerns that applications often mix together.
 | Rule | `Policy` | May this subject perform this operation on this resource now? |
 | Evidence | `Receipt` | What did the application decide and what happened? |
 
-A resource can represent a database-backed collection, a single service, a workflow, a generated view, or an external assistant. A capability is a resource with a typed input and output contract plus side-effect metadata and a handler. CUP does not assume how the handler reaches a database or another service.
+A resource can represent a database-backed collection, a single service, a workflow, a generated view, or an external assistant. A capability is a resource with a typed input and output contract plus side-effect metadata and a handler. Grantbound does not assume how the handler reaches a database or another service.
 
 ## Subjects
 
 A subject is a user, agent, service, or group. The `authenticated` flag must come from your authentication layer. The helper is convenient for examples, but production code should construct the subject from a verified session or token.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { subject, type Subject } from '@capability-ui/core';
+import { subject, type Subject } from '@grantbound/core';
 
 const signedInUser: Subject = subject(
   'user:john',
@@ -66,20 +66,20 @@ const researchAssistant: Subject = subject(
 }
 ```
 
-The host maps the transport credential to `subjectId`. CUP never infers identity from the tool name.
+The host maps the transport credential to `subjectId`. Grantbound never infers identity from the tool name.
 
 </TabItem>
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:john tools list
-cup --host ./dist/setup.js --subject agent:research-assistant tools list
+grantbound --host ./dist/setup.js --subject user:john tools list
+grantbound --host ./dist/setup.js --subject agent:research-assistant tools list
 ```
 
 </TabItem>
 </Tabs>
 
-CUP evaluates the assistant as the actor when it makes a downstream call. Passing the human identity through every assistant action would erase the boundary that policies need to control.
+Grantbound evaluates the assistant as the actor when it makes a downstream call. Passing the human identity through every assistant action would erase the boundary that policies need to control.
 
 ## Operations are intentionally separate
 
@@ -97,6 +97,6 @@ A `Decision` includes the request ID, effect, reason code, matched policies, obl
 
 A receipt connects the request to the outcome. For a successful action it contains the actor, capability, canonical input hash, policy decision, and result summary. For a denied request it explains the denial. For a handler error it records `failed` while preserving the authorization decision that allowed the call.
 
-## What CUP does not infer
+## What Grantbound does not infer
 
-CUP does not infer identity from a string, trust a hidden UI control, grant access because an agent discovered a tool, or treat a role as a complete permission model. Your host supplies authentication, resource data, durable storage, and operational controls.
+Grantbound does not infer identity from a string, trust a hidden UI control, grant access because an agent discovered a tool, or treat a role as a complete permission model. Your host supplies authentication, resource data, durable storage, and operational controls.

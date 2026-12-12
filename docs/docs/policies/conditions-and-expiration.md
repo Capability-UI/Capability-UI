@@ -17,20 +17,20 @@ Policies can express more than a role. They can limit why a request is made, whe
 Use `purpose` on the authorization request and a condition on the policy:
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, conditions, subject } from '@capability-ui/core';
+import { Grantbound, conditions, subject } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const support = subject('user:lee', { role: 'support' });
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'support-case-review', principal: { id: support.id }, operation: 'read',
   resource: { id: 'crm.customer' },
   conditions: [conditions.purposeIs('case-review')], priority: 10,
 });
 
-const decision = await cup.authorize({
+const decision = await grantbound.authorize({
   subject: support, operation: 'read', resource: { id: 'crm.customer' },
   purpose: 'case-review', context: { purpose: 'case-review' },
 });
@@ -46,7 +46,7 @@ const decision = await cup.authorize({
   "method": "resources/read",
   "params": {
     "subjectId": "user:lee",
-    "uri": "cup://crm.customer",
+    "uri": "grantbound://crm.customer",
     "context": { "purpose": "case-review" }
   }
 }
@@ -58,8 +58,8 @@ A different purpose is denied.
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:lee \
-  --purpose case-review resources read cup://crm.customer
+grantbound --host ./dist/setup.js --subject user:lee \
+  --purpose case-review resources read grantbound://crm.customer
 ```
 
 </TabItem>
@@ -70,17 +70,17 @@ A request for a different purpose receives `NO_MATCHING_ALLOW`.
 ## Expire a policy
 
 ```ts
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'incident-access', principal: { id: support.id }, operation: 'read',
   resource: { id: 'incident.logs' },
   expiresAt: '2026-12-31T23:59:59.000Z', priority: 50,
 });
 ```
 
-CUP compares `expiresAt` to `context.now` when provided, which makes time-dependent tests deterministic:
+Grantbound compares `expiresAt` to `context.now` when provided, which makes time-dependent tests deterministic:
 
 ```ts
-const decision = await cup.authorize({
+const decision = await grantbound.authorize({
   subject: support, operation: 'read', resource: { id: 'incident.logs' },
   context: { now: new Date('2027-01-01T00:00:00Z') },
 });
@@ -110,10 +110,10 @@ const duringBusinessHours = request => {
   return hour >= 8 && hour < 18;
 };
 
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'business-hours-export', principal: { role: 'analyst' }, operation: 'execute',
   resource: { id: 'reports.export' }, conditions: [duringBusinessHours], priority: 10,
 });
 ```
 
-Keep conditions pure and fast. If a rule needs a database lookup, fetch the relevant fact in the host and place it in `context` before calling CUP.
+Keep conditions pure and fast. If a rule needs a database lookup, fetch the relevant fact in the host and place it in `context` before calling Grantbound.

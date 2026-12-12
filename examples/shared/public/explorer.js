@@ -32,7 +32,7 @@ function clamp(value, min, max) {
 }
 
 function layoutStorageKey() {
-  return `cup.diagram.${state.product}`;
+  return `grantbound.diagram.${state.product}`;
 }
 
 function restorePositions(boxes) {
@@ -330,7 +330,7 @@ function bindCard(card, box) {
 }
 
 function accessStorageKey() {
-  return `cup.access.${state.product}`;
+  return `grantbound.access.${state.product}`;
 }
 
 function restoreAccessPositions(boxes) {

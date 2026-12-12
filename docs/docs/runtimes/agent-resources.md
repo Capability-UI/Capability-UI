@@ -10,14 +10,14 @@ import TabItem from '@theme/TabItem';
 
 # Model external agents as resources
 
-CUP treats an external assistant as a resource with an identity and a contract. This gives the application a way to decide who may discover or invoke that assistant without importing its framework.
+Grantbound treats an external assistant as a resource with an identity and a contract. This gives the application a way to decide who may discover or invoke that assistant without importing its framework.
 
 ## Resource definition
 
 ```ts
-import { CapabilityUI, subject, type Resource } from '@capability-ui/core';
+import { Grantbound, subject, type Resource } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const user = subject('user:john', { role: 'owner', workspace: 'acme' });
 
 const analystAgent: Resource = {
@@ -43,8 +43,8 @@ const analystAgent: Resource = {
   },
 };
 
-cup.register(analystAgent);
-cup.policy.allow({
+grantbound.register(analystAgent);
+grantbound.policy.allow({
   id: 'owner-discover-analyst', principal: { id: user.id },
   operation: ['discover', 'inspect'], resource: { id: analystAgent.id }, priority: 10,
 });
@@ -57,9 +57,9 @@ The agent resource says what the runtime offers. It does not grant the runtime a
 Represent starting a task as a capability with a handler owned by the integration layer:
 
 ```ts
-import { CapabilityUI, defineCapability, subject } from '@capability-ui/core';
+import { Grantbound, defineCapability, subject } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const user = subject('user:john', { role: 'owner' });
 
 const runAccountAnalyst = defineCapability({
@@ -72,15 +72,15 @@ const runAccountAnalyst = defineCapability({
   handler: async (input, context) => externalAgentRuntime.start(input, context),
 });
 
-cup.register(runAccountAnalyst);
-cup.policy.allow({ id: 'owner-run-agent', principal: { id: user.id }, operation: 'execute', resource: { id: runAccountAnalyst.id }, priority: 10 });
+grantbound.register(runAccountAnalyst);
+grantbound.policy.allow({ id: 'owner-run-agent', principal: { id: user.id }, operation: 'execute', resource: { id: runAccountAnalyst.id }, priority: 10 });
 ```
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const prepared = await cup.prepare({
+const prepared = await grantbound.prepare({
   subject: user, capability: runAccountAnalyst.id,
   input: { task: 'renewal-summary', accountIds: ['acct-1'] },
   context: { purpose: 'renewal-review' }, purpose: 'renewal-review',
@@ -108,7 +108,7 @@ const prepared = await cup.prepare({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:john \
+grantbound --host ./dist/setup.js --subject user:john \
   --purpose renewal-review \
   tools call agent.account-analyst.run \
   --args '{"task":"renewal-summary","accountIds":["acct-1"]}' \
@@ -118,7 +118,7 @@ cup --host ./dist/setup.js --subject user:john \
 </TabItem>
 </Tabs>
 
-`externalAgentRuntime` is intentionally host code. It can call any vendor or custom system. CUP handles the boundary around the call.
+`externalAgentRuntime` is intentionally host code. It can call any vendor or custom system. Grantbound handles the boundary around the call.
 
 ## Agent identity on downstream calls
 

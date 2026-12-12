@@ -1,4 +1,4 @@
-import type { AuthorizedView, CapabilityUI, Subject } from '@capability-ui/core';
+import type { AuthorizedView, Grantbound, Subject } from '@grantbound/core';
 import type { ExampleSqlite } from './sqlite.ts';
 
 export interface ExamplePrincipal {
@@ -65,7 +65,7 @@ export interface ExampleApp {
   title: string;
   subtitle: string;
   product: string;
-  cup: CapabilityUI;
+  grantbound: Grantbound;
   database?: ExampleSqlite;
   catalog?: DataModelCatalog;
   principals: ExamplePrincipal[];

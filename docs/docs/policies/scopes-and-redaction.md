@@ -10,30 +10,30 @@ import TabItem from '@theme/TabItem';
 
 # Scopes and field redaction
 
-Scopes answer “which part of the resource does this permission cover?” A scope is a record of exact values such as a workspace, project, account, or region. CUP requires the request scope to contain every value required by the policy.
+Scopes answer “which part of the resource does this permission cover?” A scope is a record of exact values such as a workspace, project, account, or region. Grantbound requires the request scope to contain every value required by the policy.
 
 ## Scope a read to a workspace
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, subject, type Resource } from '@capability-ui/core';
+import { Grantbound, subject, type Resource } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const analyst = subject('user:maya', { role: 'analyst' });
 const notes: Resource = {
   id: 'workspace.notes', type: 'data', version: '1.0', sensitivity: 'confidential',
   schema: { type: 'array', items: { type: 'object' } },
   async read() { return [{ title: 'Roadmap', workspace: 'acme', private: 'salary plan' }]; },
 };
-cup.register(notes);
-cup.policy.allow({
+grantbound.register(notes);
+grantbound.policy.allow({
   id: 'acme-notes', principal: { id: analyst.id }, operation: 'read',
   resource: { id: notes.id }, scope: { workspace: 'acme' }, priority: 10,
 });
 
-const result = await cup.read({
+const result = await grantbound.read({
   subject: analyst, resource: notes.id, scope: { workspace: 'acme' },
   context: { workspace: 'acme', purpose: 'roadmap-review' },
 });
@@ -50,7 +50,7 @@ console.log(result.items);
   "method": "resources/read",
   "params": {
     "subjectId": "user:maya",
-    "uri": "cup://workspace.notes",
+    "uri": "grantbound://workspace.notes",
     "context": { "workspace": "acme", "purpose": "roadmap-review" }
   }
 }
@@ -60,9 +60,9 @@ console.log(result.items);
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --purpose roadmap-review --context '{"workspace":"acme"}' \
-  resources read cup://workspace.notes
+  resources read grantbound://workspace.notes
 ```
 
 </TabItem>
@@ -73,10 +73,10 @@ A request with `{ workspace: 'other' }` or no scope fails before the adapter res
 ## Redact fields with an obligation
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'analyst-no-private-notes',
   principal: { id: analyst.id },
   operation: 'read',
@@ -116,7 +116,7 @@ cup.policy.allow({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"analyst-no-private-notes","principalId":"user:maya","operation":"read","resourceId":"workspace.notes","priority":10,"scope":{"workspace":"acme"},"redactFields":["private"]}' \
   --confirm
@@ -125,17 +125,17 @@ cup --host ./dist/setup.js --subject user:admin \
 </TabItem>
 </Tabs>
 
-CUP applies the obligation recursively, including nested paths such as `customer.billing.contact` and values inside arrays. The result does not contain the removed fields, while the adapter can still return its normal domain object.
+Grantbound applies the obligation recursively, including nested paths such as `customer.billing.contact` and values inside arrays. The result does not contain the removed fields, while the adapter can still return its normal domain object.
 
 ## Select fields at the adapter boundary
 
 Pass a field list to the adapter so the data service can avoid fetching unnecessary columns:
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const result = await cup.read({
+const result = await grantbound.read({
   subject: analyst,
   resource: 'workspace.notes',
   fields: ['title', 'workspace'],
@@ -154,7 +154,7 @@ const result = await cup.read({
   "method": "resources/read",
   "params": {
     "subjectId": "user:maya",
-    "uri": "cup://workspace.notes",
+    "uri": "grantbound://workspace.notes",
     "context": {
       "workspace": "acme",
       "purpose": "roadmap-review",
@@ -168,10 +168,10 @@ const result = await cup.read({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --purpose roadmap-review \
   --context '{"workspace":"acme","fields":["title","workspace"]}' \
-  resources read cup://workspace.notes
+  resources read grantbound://workspace.notes
 ```
 
 </TabItem>

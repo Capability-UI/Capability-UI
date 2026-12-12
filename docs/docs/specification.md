@@ -1,15 +1,15 @@
 ---
 id: specification
-title: Capability UI Protocol specification
+title: Grantbound specification
 sidebar_position: 1
-description: The complete normative and explanatory CUP specification included with the repository.
+description: The complete normative and explanatory Grantbound specification included with the repository.
 ---
 
-# Capability UI Protocol specification
+# Grantbound specification
 
 The complete specification is included as a standalone HTML artifact:
 
-[Open the full CUP specification in the repository](https://github.com/Capability-UI/Capability-UI/blob/main/specification/index.html)
+[Open the full Grantbound specification in the repository](https://github.com/Capability-UI/Capability-UI/blob/main/specification/index.html)
 
 The repository copy lives at [`specification/index.html`](https://github.com/Capability-UI/Capability-UI/blob/main/specification/index.html). It includes the protocol model, lifecycle examples, MCP profile, external-agent model, security rules, SQL persistence guidance, and the explanatory article.
 

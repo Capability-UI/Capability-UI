@@ -1,7 +1,7 @@
 ---
 id: security-model
 title: Security model
-description: Understand CUP's enforcement boundaries and threat model.
+description: Understand Grantbound's enforcement boundaries and threat model.
 ---
 
 import Tabs from '@theme/Tabs';
@@ -9,13 +9,13 @@ import TabItem from '@theme/TabItem';
 
 # Security model
 
-CUP assumes that a client, renderer, prompt, generated interface, or external assistant can make a wrong request. The library therefore treats the execution boundary as authoritative and treats every earlier projection as advisory input for composition.
+Grantbound assumes that a client, renderer, prompt, generated interface, or external assistant can make a wrong request. The library therefore treats the execution boundary as authoritative and treats every earlier projection as advisory input for composition.
 
 ## Required boundaries
 
 ### Authentication comes before authorization
 
-CUP can deny unauthenticated non-discovery operations, but it cannot verify a session or token. The host must authenticate the caller, construct a subject, and preserve the distinction between a human, an assistant, and a service.
+Grantbound can deny unauthenticated non-discovery operations, but it cannot verify a session or token. The host must authenticate the caller, construct a subject, and preserve the distinction between a human, an assistant, and a service.
 
 ### Discovery is not access
 
@@ -27,15 +27,15 @@ A prepared decision can become stale after a policy changes. The reference imple
 
 ### Confirmation binds to the exact input
 
-A confirmation for one email must not authorize a changed email. CUP canonicalizes nested objects, sorts object keys recursively, preserves array order, and hashes the resulting JSON. The execution request must present the same hash and the confirming subject.
+A confirmation for one email must not authorize a changed email. Grantbound canonicalizes nested objects, sorts object keys recursively, preserves array order, and hashes the resulting JSON. The execution request must present the same hash and the confirming subject.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, defineCapability, subject } from '@capability-ui/core';
+import { Grantbound, defineCapability, subject } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const user = subject('user:john', { role: 'owner' });
 const sendEmail = defineCapability({
   id: 'mail.send', operation: 'execute', version: '1.0', sensitivity: 'personal', schema: { type: 'object' },
@@ -44,13 +44,13 @@ const sendEmail = defineCapability({
   idempotency: 'required', reversibility: 'irreversible',
   handler: async input => ({ sent: true, input }),
 });
-cup.register(sendEmail);
-cup.policy.allow({ id: 'send', principal: { id: user.id }, operation: 'execute', resource: { id: sendEmail.id }, priority: 10 });
+grantbound.register(sendEmail);
+grantbound.policy.allow({ id: 'send', principal: { id: user.id }, operation: 'execute', resource: { id: sendEmail.id }, priority: 10 });
 
 const input = { to: ['customer@example.test'], body: 'Approved copy' };
-const prepared = await cup.prepare({ subject: user, capability: sendEmail.id, input, context: { purpose: 'customer-follow-up' } });
+const prepared = await grantbound.prepare({ subject: user, capability: sendEmail.id, input, context: { purpose: 'customer-follow-up' } });
 
-const receipt = await cup.execute({
+const receipt = await grantbound.execute({
   subject: user,
   capability: sendEmail.id,
   input: { body: 'Approved copy', to: ['customer@example.test'] },
@@ -86,7 +86,7 @@ Changing `to` or `body` after confirmation produces `CONFIRMATION_REQUIRED` or a
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:john \
+grantbound --host ./dist/setup.js --subject user:john \
   --purpose customer-follow-up \
   tools call mail.send \
   --args '{"to":["customer@example.test"],"body":"Approved copy"}' \
@@ -102,7 +102,7 @@ Changing the recipient or body causes a different hash and produces a denied rec
 
 A policy obligation can redact nested fields. The resource adapter should also enforce its own data ownership rules. Redaction is a defense-in-depth output control, not a substitute for query authorization.
 
-## Threats CUP addresses
+## Threats Grantbound addresses
 
 - Generated UI exposing a forbidden button.
 - A model calling a capability that was absent from its authorized view.

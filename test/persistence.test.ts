@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   openNodeSqlite,
-  SqliteCupPersistence,
-  CUP_SQLITE_SCHEMA,
-  CUP_SQLITE_V0_2_RECEIPTS_SCHEMA,
-  migrateSqliteCupSchema,
+  SqliteGrantboundPersistence,
+  GRANTBOUND_SQLITE_SCHEMA,
+  GRANTBOUND_SQLITE_V0_2_RECEIPTS_SCHEMA,
+  migrateSqliteGrantboundSchema,
   PostgresPersistence,
   type DelegationGrant,
   type Receipt,
@@ -13,8 +13,8 @@ import {
 
 function setup() {
   const handle = openNodeSqlite(':memory:');
-  handle.exec(CUP_SQLITE_SCHEMA);
-  return { ...handle, p: new SqliteCupPersistence(handle.client) };
+  handle.exec(GRANTBOUND_SQLITE_SCHEMA);
+  return { ...handle, p: new SqliteGrantboundPersistence(handle.client) };
 }
 
 test('sqlite persistence: policyVersion defaults to policy-0', async () => {
@@ -26,11 +26,11 @@ test('sqlite persistence: policyVersion defaults to policy-0', async () => {
 test('sqlite persistence: resources and policies round-trip', async () => {
   const { client, p, close } = setup();
   await client.query(
-    'insert into cup_resources (id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata, active) values (?,?,?,?,?,?,?,1)',
+    'insert into gb_resources (id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata, active) values (?,?,?,?,?,?,?,1)',
     ['notes.summarize', 'capability', '1.0', 'personal', JSON.stringify({ type: 'object' }), 'user:john', JSON.stringify({ k: 1 })],
   );
   await client.query(
-    'insert into cup_policies (id, policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, active) values (?,?,?,?,?,?,?,?,?,?,1)',
+    'insert into gb_policies (id, policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, active) values (?,?,?,?,?,?,?,?,?,?,1)',
     ['p1', 'john-exec', 'allow', JSON.stringify({ id: 'user:john' }), JSON.stringify('execute'), 'notes.summarize', null, JSON.stringify([]), JSON.stringify([]), 10],
   );
 
@@ -111,22 +111,22 @@ test('sqlite persistence: prepared action upsert + lookup', async () => {
   close();
 });
 
-test('sqlite migrateSqliteCupSchema upgrades a 0.2.0 receipts table in place', async () => {
+test('sqlite migrateSqliteGrantboundSchema upgrades a 0.2.0 receipts table in place', async () => {
   const handle = openNodeSqlite(':memory:');
-  handle.exec(CUP_SQLITE_V0_2_RECEIPTS_SCHEMA);
+  handle.exec(GRANTBOUND_SQLITE_V0_2_RECEIPTS_SCHEMA);
   const decision = JSON.stringify({ requestId: 'r1', effect: 'allow', reasonCode: 'ALLOWED', matchedPolicies: [], obligations: [], policyVersion: 'policy-0' });
   const at = '2030-01-01T00:00:00.000Z';
   await handle.client.query(
-    'insert into cup_receipts (id, request_id, status, actor_id, actor_type, capability_id, input_hash, decision, result_summary, created_at) values (?,?,?,?,?,?,?,?,?,?)',
+    'insert into gb_receipts (id, request_id, status, actor_id, actor_type, capability_id, input_hash, decision, result_summary, created_at) values (?,?,?,?,?,?,?,?,?,?)',
     ['old-exec', 'req-1', 'succeeded', 'user:john', 'user', 'mail.execute', 'hash-1', decision, JSON.stringify({ sent: true }), at],
   );
   await handle.client.query(
-    'insert into cup_receipts (id, request_id, status, actor_id, actor_type, capability_id, input_hash, decision, result_summary, created_at) values (?,?,?,?,?,?,?,?,?,?)',
+    'insert into gb_receipts (id, request_id, status, actor_id, actor_type, capability_id, input_hash, decision, result_summary, created_at) values (?,?,?,?,?,?,?,?,?,?)',
     ['old-read', 'req-2', 'succeeded', 'user:john', 'user', 'notes.john', 'hash-2', decision, JSON.stringify({ title: 'kept' }), at],
   );
-  await migrateSqliteCupSchema(handle);
-  await migrateSqliteCupSchema(handle);
-  const p = new SqliteCupPersistence(handle.client);
+  await migrateSqliteGrantboundSchema(handle);
+  await migrateSqliteGrantboundSchema(handle);
+  const p = new SqliteGrantboundPersistence(handle.client);
   const rows = await p.receipts();
   assert.equal(rows.length, 2);
   const exec = rows.find(row => row.id === 'old-exec');
@@ -136,7 +136,7 @@ test('sqlite migrateSqliteCupSchema upgrades a 0.2.0 receipts table in place', a
   assert.deepEqual(exec?.resultSummary, { sent: true });
   assert.equal(read?.operation, 'read');
   assert.equal(read?.resultSummary && (read.resultSummary as { title: string }).title, 'kept');
-  const info = await handle.client.query<{ name: string; notnull: number }>('pragma table_info(cup_receipts)');
+  const info = await handle.client.query<{ name: string; notnull: number }>('pragma table_info(gb_receipts)');
   assert.equal(info.rows.find(col => col.name === 'input_hash')?.notnull, 0);
   await p.appendReceipt({
     id: 'new-denied', status: 'denied', actor: { id: 'anonymous', type: 'anonymous' },
@@ -184,14 +184,14 @@ function deniedReadReceipt(actorId: string, actorType: 'user' | 'agent' | 'servi
 
 test('sqlite appendReceipt persists a denied receipt for an authenticated actor with no prior subject row', async () => {
   const { client, p, close } = setup();
-  const before = await client.query<{ id: string }>('select id from cup_subjects where id = ?', ['user:signed-in']);
+  const before = await client.query<{ id: string }>('select id from gb_subjects where id = ?', ['user:signed-in']);
   assert.equal(before.rows.length, 0);
   await p.appendReceipt(deniedReadReceipt('user:signed-in'));
   const rows = await p.receipts({ actorId: 'user:signed-in', status: 'denied' });
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.id, 'denied-1');
   assert.equal(rows[0]?.capability, 'notes.john');
-  const subject = await client.query<{ id: string; subject_type: string }>('select id, subject_type from cup_subjects where id = ?', ['user:signed-in']);
+  const subject = await client.query<{ id: string; subject_type: string }>('select id, subject_type from gb_subjects where id = ?', ['user:signed-in']);
   assert.equal(subject.rows[0]?.id, 'user:signed-in');
   assert.equal(subject.rows[0]?.subject_type, 'user');
   close();
@@ -207,7 +207,7 @@ test('postgres appendReceipt upserts a missing signed-in actor then inserts the 
       if (command === 'begin') { inTxn = true; return { rows: [] as T[] }; }
       if (command === 'commit') { inTxn = false; return { rows: [] as T[] }; }
       if (command === 'rollback') { inTxn = false; return { rows: [] as T[] }; }
-      if (/insert into cup_subjects/i.test(sql)) {
+      if (/insert into gb_subjects/i.test(sql)) {
         assert.equal(inTxn, true);
         assert.match(sql, /on conflict \(id\) do nothing/i);
         assert.equal(values?.[0], 'user:signed-in');
@@ -215,7 +215,7 @@ test('postgres appendReceipt upserts a missing signed-in actor then inserts the 
         subjects.add(String(values?.[0]));
         return { rows: [] as T[] };
       }
-      if (/insert into cup_receipts/i.test(sql)) {
+      if (/insert into gb_receipts/i.test(sql)) {
         assert.equal(inTxn, true);
         const actorId = String(values?.[3]);
         if (!subjects.has(actorId)) throw new Error('fk cup_receipts_actor_id_fkey');
@@ -236,7 +236,7 @@ test('postgres persistence: scrubReceiptsForResource issues an update', async ()
   const db = {
     query: async <T>(sql: string, values?: readonly unknown[]) => {
       calls.push({ sql, values });
-      if (/from cup_receipts/i.test(sql) && /select/i.test(sql)) {
+      if (/from gb_receipts/i.test(sql) && /select/i.test(sql)) {
         return {
           rows: [{
             id: 'r1', request_id: 'req', status: 'succeeded', actor_id: 'user:john', actor_type: 'user',
@@ -251,6 +251,6 @@ test('postgres persistence: scrubReceiptsForResource issues an update', async ()
   };
   const store = new PostgresPersistence(db);
   assert.equal(await store.scrubReceiptsForResource('notes.john'), 1);
-  assert.ok(calls.some(call => /update cup_receipts set result_summary = null/i.test(call.sql)));
+  assert.ok(calls.some(call => /update gb_receipts set result_summary = null/i.test(call.sql)));
 });
 

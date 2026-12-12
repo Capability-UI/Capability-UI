@@ -1,4 +1,4 @@
-import { defineCapability, denyByDefault, redact, subject, type Resource } from '@capability-ui/core';
+import { defineCapability, denyByDefault, redact, subject, type Resource } from '@grantbound/core';
 import { allowDataRead, allowExecute } from '../../shared/policy.ts';
 import { seedAccessModel } from '../../shared/access-model.ts';
 import { ExampleSqlite, sqliteFile } from '../../shared/sqlite.ts';
@@ -37,7 +37,7 @@ INSERT INTO comments VALUES
 `;
 
 export async function createSupportDesk(options: { databaseFile?: string } = {}): Promise<ExampleApp> {
-  const cup = denyByDefault();
+  const grantbound = denyByDefault();
   const aisha = subject('user:aisha', { role: 'lead', workspaceId: 'helpdesk' });
   const rio = subject('user:rio', { role: 'contractor', workspaceId: 'helpdesk' });
   const database = await new ExampleSqlite(SCHEMA, options.databaseFile).init();
@@ -55,9 +55,9 @@ export async function createSupportDesk(options: { databaseFile?: string } = {})
       FROM tickets ORDER BY sla_minutes ASC
     `),
   };
-  cup.register(ticketResource);
-  allowDataRead(cup, { id: 'aisha-tickets', principal: { id: aisha.id }, resourceId: ticketResource.id, priority: 20 });
-  allowDataRead(cup, {
+  grantbound.register(ticketResource);
+  allowDataRead(grantbound, { id: 'aisha-tickets', principal: { id: aisha.id }, resourceId: ticketResource.id, priority: 20 });
+  allowDataRead(grantbound, {
     id: 'rio-tickets',
     principal: { id: rio.id },
     resourceId: ticketResource.id,
@@ -74,16 +74,16 @@ export async function createSupportDesk(options: { databaseFile?: string } = {})
     schema: { type: 'array', items: { type: 'object' } },
     read: async () => database.all(`SELECT id, ticket_id AS ticketId, body, author, created_at AS createdAt FROM comments ORDER BY created_at`),
   };
-  cup.register(commentResource);
-  allowDataRead(cup, { id: 'aisha-comments', principal: { id: aisha.id }, resourceId: commentResource.id, priority: 20 });
-  allowDataRead(cup, { id: 'rio-comments', principal: { id: rio.id }, resourceId: commentResource.id, priority: 10 });
+  grantbound.register(commentResource);
+  allowDataRead(grantbound, { id: 'aisha-comments', principal: { id: aisha.id }, resourceId: commentResource.id, priority: 20 });
+  allowDataRead(grantbound, { id: 'rio-comments', principal: { id: rio.id }, resourceId: commentResource.id, priority: 10 });
 
   function touch(id: string): void {
     database.run(`UPDATE tickets SET last_update = ? WHERE id = ?`, [new Date().toISOString(), id]);
-    cup.publish({ resource: { id: ticketResource.id }, type: 'updated' });
+    grantbound.publish({ resource: { id: ticketResource.id }, type: 'updated' });
   }
 
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'tickets.comment',
     operation: 'update',
     version: '1.0',
@@ -111,7 +111,7 @@ export async function createSupportDesk(options: { databaseFile?: string } = {})
       return { ok: true };
     },
   }));
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'tickets.assign',
     operation: 'update',
     version: '1.0',
@@ -138,7 +138,7 @@ export async function createSupportDesk(options: { databaseFile?: string } = {})
       return { ok: true };
     },
   }));
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'tickets.escalate',
     operation: 'execute',
     version: '1.0',
@@ -166,10 +166,10 @@ export async function createSupportDesk(options: { databaseFile?: string } = {})
       return { ok: true };
     },
   }));
-  allowExecute(cup, { id: 'aisha-comment', principal: { id: aisha.id }, resourceId: 'tickets.comment', operation: 'update', priority: 20 });
-  allowExecute(cup, { id: 'rio-comment', principal: { id: rio.id }, resourceId: 'tickets.comment', operation: 'update', priority: 10 });
-  allowExecute(cup, { id: 'aisha-assign', principal: { id: aisha.id }, resourceId: 'tickets.assign', operation: 'update', priority: 20 });
-  allowExecute(cup, { id: 'aisha-escalate', principal: { id: aisha.id }, resourceId: 'tickets.escalate', priority: 20 });
+  allowExecute(grantbound, { id: 'aisha-comment', principal: { id: aisha.id }, resourceId: 'tickets.comment', operation: 'update', priority: 20 });
+  allowExecute(grantbound, { id: 'rio-comment', principal: { id: rio.id }, resourceId: 'tickets.comment', operation: 'update', priority: 10 });
+  allowExecute(grantbound, { id: 'aisha-assign', principal: { id: aisha.id }, resourceId: 'tickets.assign', operation: 'update', priority: 20 });
+  allowExecute(grantbound, { id: 'aisha-escalate', principal: { id: aisha.id }, resourceId: 'tickets.escalate', priority: 20 });
 
   const catalog = {
     summary: 'Tickets are the case record. Comments belong to a ticket. Internal notes live on the ticket row and are stripped for contractors at read time. Escalate and assign are actions on tickets, not extra tables.',
@@ -202,7 +202,7 @@ export async function createSupportDesk(options: { databaseFile?: string } = {})
     product: 'Clearline',
     title: 'Clearline',
     subtitle: 'IT service desk for Northwind, Contoso, and the rest of the tenant.',
-    cup,
+    grantbound,
     database,
     defaultSubjectId: aisha.id,
     catalog,

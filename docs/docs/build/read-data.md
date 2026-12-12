@@ -14,18 +14,18 @@ A data read has four distinct inputs: the resource, the subject, the requested s
 
 ## Use a resource adapter
 
-Adapters keep database and service code outside CUP. Register the resource first, then attach the adapter. The adapter is host-only. The read is the same over CUP, MCP, or the CLI.
+Adapters keep database and service code outside Grantbound. Register the resource first, then attach the adapter. The adapter is host-only. The read is the same over Grantbound, MCP, or the CLI.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, subject, type ResourceAdapter } from '@capability-ui/core';
+import { Grantbound, subject, type ResourceAdapter } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const analyst = subject('user:maya', { role: 'analyst', workspace: 'acme' });
 
-cup.register({
+grantbound.register({
   id: 'crm.accounts', type: 'data', version: '1.0', sensitivity: 'confidential',
   schema: { type: 'array', items: { type: 'object' } },
 });
@@ -39,13 +39,13 @@ const crmAdapter: ResourceAdapter = {
   },
 };
 
-cup.registerAdapter(crmAdapter);
-cup.policy.allow({
+grantbound.registerAdapter(crmAdapter);
+grantbound.policy.allow({
   id: 'analyst-read-accounts', principal: { id: analyst.id }, operation: 'read',
   resource: { id: 'crm.accounts' }, scope: { workspace: 'acme' }, priority: 10,
 });
 
-const result = await cup.read({
+const result = await grantbound.read({
   subject: analyst,
   resource: 'crm.accounts',
   query: { status: 'renewal' },
@@ -73,7 +73,7 @@ async function loadAccounts(input: unknown): Promise<unknown[]> {
   "method": "resources/read",
   "params": {
     "subjectId": "user:maya",
-    "uri": "cup://crm.accounts",
+    "uri": "grantbound://crm.accounts",
     "context": {
       "workspace": "acme",
       "purpose": "renewal-review",
@@ -88,10 +88,10 @@ async function loadAccounts(input: unknown): Promise<unknown[]> {
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --purpose renewal-review \
   --context '{"workspace":"acme","query":{"status":"renewal"},"fields":["id","name","renewalDate"]}' \
-  resources read cup://crm.accounts
+  resources read grantbound://crm.accounts
 ```
 
 </TabItem>
@@ -106,10 +106,10 @@ A policy scope is a set of exact required values. If the policy requires `{ work
 Field selection reduces the data returned by the adapter. Redaction obligations remove fields after the adapter returns. Use both. Field selection limits what the data service fetches. Redaction protects against an adapter or client returning more than the policy allows.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'analyst-read-public-account-fields',
   principal: { id: analyst.id },
   operation: 'read',
@@ -149,7 +149,7 @@ cup.policy.allow({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"analyst-read-public-account-fields","principalId":"user:maya","operation":"read","resourceId":"crm.accounts","priority":10,"scope":{"workspace":"acme"},"redactFields":["billing.contact","internalScore"]}' \
   --confirm
@@ -162,8 +162,8 @@ Nested paths and arrays are handled recursively by the reference implementation.
 
 ## Receipts for reads
 
-CUP records a succeeded receipt containing the read input hash and decision. Do not place raw secrets or unnecessarily sensitive result data in `resultSummary` when implementing a durable sink. The default in-memory sink is for development and tests.
+Grantbound records a succeeded receipt containing the read input hash and decision. Do not place raw secrets or unnecessarily sensitive result data in `resultSummary` when implementing a durable sink. The default in-memory sink is for development and tests.
 
 ## Pagination
 
-CUP passes query values through to the adapter. Define a stable pagination contract in your resource schema, for example `limit`, `cursor`, and `nextCursor`. Put a maximum limit in the adapter. An authorized read must not become an unbounded database query.
+Grantbound passes query values through to the adapter. Define a stable pagination contract in your resource schema, for example `limit`, `cursor`, and `nextCursor`. Put a maximum limit in the adapter. An authorized read must not become an unbounded database query.

@@ -11,7 +11,7 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
-      label: 'Build with CUP',
+      label: 'Build with Grantbound',
       items: ['build/installation', 'build/from-zero-to-production', 'build/first-resource', 'build/read-data', 'build/execute-action', 'build/generative-ui', 'build/examples'],
     },
     {

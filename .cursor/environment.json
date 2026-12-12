@@ -1,5 +1,5 @@
 {
-  "name": "Capability UI",
+  "name": "Grantbound",
   "user": "ubuntu",
   "install": "bash .cursor/install.sh",
   "terminals": [

@@ -1,31 +1,31 @@
 import { pathToFileURL } from 'node:url';
-import { createMCPServer, type CapabilityUI, type Confirmation, type MCPPrompt, type MCPRequest, type MCPResponse, type Subject } from './runtime.js';
+import { createMCPServer, type Grantbound, type Confirmation, type MCPPrompt, type MCPRequest, type MCPResponse, type Subject } from './runtime.js';
 
-export interface CupCliHost {
-  cup: CapabilityUI;
+export interface GrantboundCliHost {
+  grantbound: Grantbound;
   name?: string;
   authenticate?: (request: MCPRequest) => Promise<Subject> | Subject;
   prompts?: MCPPrompt[];
 }
 
-export interface CupCliOptions {
+export interface GrantboundCliOptions {
   argv: string[];
-  cup?: CapabilityUI;
+  grantbound?: Grantbound;
   name?: string;
-  authenticate?: CupCliHost['authenticate'];
+  authenticate?: GrantboundCliHost['authenticate'];
   prompts?: MCPPrompt[];
   write?: (text: string) => void;
 }
 
-export interface CupCliResult {
+export interface GrantboundCliResult {
   exitCode: number;
   response?: MCPResponse;
 }
 
-const USAGE = `Usage: cup [flags] <command>
+const USAGE = `Usage: grantbound [flags] <command>
 
-CUP CLI is an MCP-shaped client. Every command becomes one JSON-RPC method
-against the same CUP server profile used by agents.
+Grantbound CLI is an MCP-shaped client. Every command becomes one JSON-RPC method
+against the same Grantbound server profile used by agents.
 
 Commands:
   init                         initialize
@@ -38,7 +38,7 @@ Commands:
   prompts get <name>           prompts/get
 
 Flags:
-  --host <module>              ESM module exporting { cup }
+  --host <module>              ESM module exporting { grantbound }
   --subject <id>               principal for this call
   --purpose <text>             request purpose
   --context <json>             extra request context
@@ -112,30 +112,30 @@ function toMethod(command: string[]): { method: string; extra: Record<string, un
   throw new Error(`Unknown command: ${command.join(' ') || '(empty)'}`);
 }
 
-export async function loadCupCliHost(modulePath: string): Promise<CupCliHost> {
+export async function loadGrantboundCliHost(modulePath: string): Promise<GrantboundCliHost> {
   const url = modulePath.startsWith('file:') ? modulePath : pathToFileURL(modulePath).href;
-  const loaded = await import(url) as CupCliHost & { default?: CupCliHost };
+  const loaded = await import(url) as GrantboundCliHost & { default?: GrantboundCliHost };
   const host = loaded.default ?? loaded;
-  if (!host?.cup) throw new Error('Host module must export { cup }');
+  if (!host?.grantbound) throw new Error('Host module must export { grantbound }');
   return host;
 }
 
-export function createCupCli(host: CupCliHost) {
+export function createGrantboundCli(host: GrantboundCliHost) {
   const server = createMCPServer({
-    cup: host.cup,
-    name: host.name ?? 'cup-cli',
+    grantbound: host.grantbound,
+    name: host.name ?? 'grantbound-cli',
     authenticate: host.authenticate,
     prompts: host.prompts,
   });
   return {
     server,
-    async run(argv: string[], write: (text: string) => void = text => process.stdout.write(text)): Promise<CupCliResult> {
-      return runCupCli({ ...host, argv, write });
+    async run(argv: string[], write: (text: string) => void = text => process.stdout.write(text)): Promise<GrantboundCliResult> {
+      return runGrantboundCli({ ...host, argv, write });
     },
   };
 }
 
-export async function runCupCli(options: CupCliOptions): Promise<CupCliResult> {
+export async function runGrantboundCli(options: GrantboundCliOptions): Promise<GrantboundCliResult> {
   const write = options.write ?? (text => process.stdout.write(text));
   try {
     const parsed = parseArgv(options.argv);
@@ -147,8 +147,8 @@ export async function runCupCli(options: CupCliOptions): Promise<CupCliResult> {
       write(USAGE);
       return { exitCode: 2 };
     }
-    const host = options.cup ? options : parsed.host ? await loadCupCliHost(parsed.host) : options;
-    if (!host.cup) throw new Error('Provide --host <module> or pass { cup } to runCupCli');
+    const host = options.grantbound ? options : parsed.host ? await loadGrantboundCliHost(parsed.host) : options;
+    if (!host.grantbound) throw new Error('Provide --host <module> or pass { grantbound } to runGrantboundCli');
     const { method, extra } = toMethod(parsed.command);
     if ((method === 'resources/read' || method === 'tools/call' || method === 'prompts/get') && !extra.name && !extra.uri) {
       throw new Error(`${method} requires a name or uri argument`);
@@ -160,7 +160,7 @@ export async function runCupCli(options: CupCliOptions): Promise<CupCliResult> {
     };
     const capabilityName = typeof extra.name === 'string' ? extra.name : undefined;
     const confirmation: Confirmation | undefined = parsed.confirm && parsed.subjectId && capabilityName
-      ? { inputHash: host.cup.confirmationHash(capabilityName, parsed.args), confirmedBy: parsed.subjectId }
+      ? { inputHash: host.grantbound.confirmationHash(capabilityName, parsed.args), confirmedBy: parsed.subjectId }
       : undefined;
     const request: MCPRequest = {
       jsonrpc: '2.0',
@@ -178,8 +178,8 @@ export async function runCupCli(options: CupCliOptions): Promise<CupCliResult> {
       },
     };
     const server = createMCPServer({
-      cup: host.cup,
-      name: host.name ?? options.name ?? 'cup-cli',
+      grantbound: host.grantbound,
+      name: host.name ?? options.name ?? 'grantbound-cli',
       authenticate: host.authenticate ?? options.authenticate ?? (incoming => {
         const id = String(incoming.params?.subjectId ?? 'user:anonymous');
         return { id, type: id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} };

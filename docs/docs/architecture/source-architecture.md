@@ -1,7 +1,7 @@
 ---
 id: source-architecture
 title: Source architecture
-description: Understand how the CUP package is divided into modules and how a request moves through them.
+description: Understand how the Grantbound package is divided into modules and how a request moves through them.
 ---
 
 # Source architecture
@@ -18,9 +18,9 @@ src/
 ├── protocol.ts       Action-token service, MCP transport types, renderer helpers
 ├── mcp-client.ts     MCP client and namespace mount helpers
 ├── cli.ts            MCP-shaped command line client
-└── bin/cup.ts        `cup` executable entry
+└── bin/grantbound.ts        `grantbound` executable entry
 sql/
-└── 001_cup_initial.sql  PostgreSQL reference migration
+└── 001_grantbound_initial.sql  PostgreSQL reference migration
 examples/
 ├── shared/           HTTP host, MCP JSON-RPC, stdio, generative UI
 ├── crm-workspace/    Contacts, notes, confirmed mail
@@ -32,16 +32,16 @@ examples/
 
 | Feature | Location |
 |---|---|
-| `CapabilityUI` / `denyByDefault()` | `runtime.ts` |
+| `Grantbound` / `denyByDefault()` | `runtime.ts` |
 | `revokeGrant(grantId)` | `runtime.ts` |
 | `Projector.redact(data, decision)` | `components.ts` |
 | `CapabilityRegistry.listDiscoverable(request?)` | `components.ts` |
 | Field-level `writable` on `AuthorizedResource.fields` | `runtime.ts` `project()` |
 | `resources/templates/list` MCP method | `runtime.ts` `createMCPServer()` |
-| MCP-shaped CLI | `cli.ts`, `bin/cup.ts` |
+| MCP-shaped CLI | `cli.ts`, `bin/grantbound.ts` |
 | `validDuring` in PostgreSQL persistence | `persistence.ts` |
 | `PostgresPersistence.revokeGrant(grantId)` | `persistence.ts` |
-| `CupPersistence.revokeGrant` interface | `persistence.ts` |
+| `GrantboundPersistence.revokeGrant` interface | `persistence.ts` |
 
 ## Request flow
 
@@ -59,19 +59,19 @@ examples/
 
 `runtime.ts` is usable without a database and is the reference semantic implementation. `persistence.ts` provides a parameterized PostgreSQL repository and the migration schema, but the host must connect those records to a runtime snapshot and decide how to decode custom policy conditions.
 
-This separation avoids hiding database, authentication, and provider behavior inside the protocol core. A host can use PostgreSQL, another relational database, a policy engine such as OPA or Cedar, or a configuration-backed registry while keeping the same CUP request and decision shapes.
+This separation avoids hiding database, authentication, and provider behavior inside the protocol core. A host can use PostgreSQL, another relational database, a policy engine such as OPA or Cedar, or a configuration-backed registry while keeping the same Grantbound request and decision shapes.
 
 ## Public barrel usage
 
 ```ts
 import {
-  CapabilityUI,
+  Grantbound,
   CapabilityRegistry,
   Executor,
   PostgresPersistence,
   createMCPServer,
   defineCapability,
-} from '@capability-ui/core';
+} from '@grantbound/core';
 ```
 
 The published tarball includes `dist/src` (JS, declarations, source maps), `sql/`, `README.md`, and `LICENSE`. Tests under `dist/test` are not packed.
@@ -83,16 +83,16 @@ The package emits declarations for every exported module. Internal helpers such 
 Run the migration with your normal migration tool, then register the current definitions:
 
 ```ts
-import { CapabilityUI } from '@capability-ui/core';
-import { PostgresPersistence } from '@capability-ui/core';
+import { Grantbound } from '@grantbound/core';
+import { PostgresPersistence } from '@grantbound/core';
 
 const store = new PostgresPersistence(db);
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 
-for (const resource of await store.resources()) cup.register(resource);
+for (const resource of await store.resources()) grantbound.register(resource);
 for (const policy of await store.policies()) {
   const { effect, ...input } = policy;
-  effect === 'allow' ? cup.policy.allow(input) : cup.policy.deny(input);
+  effect === 'allow' ? grantbound.policy.allow(input) : grantbound.policy.deny(input);
 }
 ```
 
@@ -100,7 +100,7 @@ The host should cache this snapshot by the durable policy revision and rebuild i
 
 ## Docs site live examples
 
-The [Generative UI](../build/generative-ui.md) page mounts React demos from `docs/src/components/GenUiExamples.tsx`. They are a renderer of a canned `AuthorizedView`, not a browser-hosted CUP runtime. Clone-and-run hosts with a live runtime and MCP server are in [`examples/`](../build/examples.md).
+The [Generative UI](../build/generative-ui.md) page mounts React demos from `docs/src/components/GenUiExamples.tsx`. They are a renderer of a canned `AuthorizedView`, not a browser-hosted Grantbound runtime. Clone-and-run hosts with a live runtime and MCP server are in [`examples/`](../build/examples.md).
 
 | Export | What it demonstrates |
 |---|---|

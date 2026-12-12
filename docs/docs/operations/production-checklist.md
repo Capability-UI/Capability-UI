@@ -27,7 +27,7 @@ The reference runtime gives you the semantic boundary. A production system must 
 
 ## Data
 
-- Enforce tenant filtering in the data service, not only in CUP.
+- Enforce tenant filtering in the data service, not only in Grantbound.
 - Use field selection to reduce queries.
 - Use redaction obligations for defense in depth.
 - Paginate every potentially large read.
@@ -54,16 +54,16 @@ The reference runtime gives you the semantic boundary. A production system must 
 ## MCP
 
 - Authenticate every MCP session.
-- Map MCP identities to CUP subjects.
+- Map MCP identities to Grantbound subjects.
 - Keep MCP discovery separate from resource reads.
 - Expose only capabilities returned by the current authorized view.
-- Re-run CUP execution for every `tools/call`.
-- Map CUP reason codes to stable public errors without leaking policy internals.
+- Re-run Grantbound execution for every `tools/call`.
+- Map Grantbound reason codes to stable public errors without leaking policy internals.
 
 ## Observability
 
 - Send receipts to a durable append-only store.
-- Correlate request IDs across CUP, adapters, provider calls, and transport logs.
+- Correlate request IDs across Grantbound, adapters, provider calls, and transport logs.
 - Keep result summaries free of secrets and unnecessary personal data.
 - Alert on repeated denials, expired delegation attempts, and handler failures.
 - Review policy version and matched policy IDs during incidents.

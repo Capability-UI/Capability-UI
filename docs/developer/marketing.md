@@ -1,6 +1,6 @@
 # Developer notes: marketing site
 
-The public marketing site is **not** in this repository. It lives in the sibling `marketing/` directory of the Capability UI Protocol workspace.
+The public marketing site is **not** in this repository. It lives in the sibling `marketing/` directory of the Grantbound workspace.
 
 See `../../marketing/docs/developer.md` from this file (workspace path `marketing/docs/developer.md`).
 

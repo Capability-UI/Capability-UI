@@ -2,12 +2,12 @@
 id: examples
 title: Example applications
 sidebar_label: Example applications
-description: Run branded local CUP apps with SQLite and a SQL explorer.
+description: Run branded local Grantbound apps with SQLite and a SQL explorer.
 ---
 
 # Example applications
 
-`examples/` ships three branded hosts. The product UI looks like a CRM, a service desk, and a warehouse console. CUP stays on the server. Each process also exposes MCP and a read-only SQLite explorer.
+`examples/` ships three branded hosts. The product UI looks like a CRM, a service desk, and a warehouse console. Grantbound stays on the server. Each process also exposes MCP and a read-only SQLite explorer.
 
 See the [examples README](https://github.com/Capability-UI/Capability-UI/tree/main/examples) for ports. The protocol workspace marketing site can host the same processes at `/play/crm/`, `/play/support/`, and `/play/agent/`. Product HTML uses relative asset URLs so that prefix works with `<base href>`.
 
@@ -51,6 +51,6 @@ npm run agent
 
 http://127.0.0.1:8784 · [Data explorer](http://127.0.0.1:8784/explorer.html)
 
-Inventory and purchase orders, generated onto a blank floor by the copilot. Ask it to add a table, form, cards, or a dashboard. Configure `OPENAI_API_KEY`, optional `OPENAI_BASE_URL`, and `OPENAI_MODEL` if you want the model to change data in chat. Generated forms still call CUP without a model.
+Inventory and purchase orders, generated onto a blank floor by the copilot. Ask it to add a table, form, cards, or a dashboard. Configure `OPENAI_API_KEY`, optional `OPENAI_BASE_URL`, and `OPENAI_MODEL` if you want the model to change data in chat. Generated forms still call Grantbound without a model.
 
-The explorer Diagram tab and Access model graph pan, zoom with the wheel or +/- buttons, and let you drag cards. Browse and SQL include both product tables and `access_*` permission tables. The Access model tab also has a grant matrix. SELECT, WITH, EXPLAIN, and table PRAGMA only. CUP still enforces access; the `access_*` tables document the seeded policy.
+The explorer Diagram tab and Access model graph pan, zoom with the wheel or +/- buttons, and let you drag cards. Browse and SQL include both product tables and `access_*` permission tables. The Access model tab also has a grant matrix. SELECT, WITH, EXPLAIN, and table PRAGMA only. Grantbound still enforces access; the `access_*` tables document the seeded policy.

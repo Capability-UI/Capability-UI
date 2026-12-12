@@ -2,7 +2,7 @@
 id: authorization
 title: Authorization and policy evaluation
 sidebar_label: Authorization
-description: Write explicit CUP policies and understand deterministic decisions.
+description: Write explicit Grantbound policies and understand deterministic decisions.
 ---
 
 import Tabs from '@theme/Tabs';
@@ -10,20 +10,20 @@ import TabItem from '@theme/TabItem';
 
 # Authorization and policy evaluation
 
-CUP uses explicit policies and fails closed. A policy matches a subject, operation, resource, optional scope, optional conditions, and an unexpired window. The resulting decision tells you whether the request is allowed and which obligations apply.
+Grantbound uses explicit policies and fails closed. A policy matches a subject, operation, resource, optional scope, optional conditions, and an unexpired window. The resulting decision tells you whether the request is allowed and which obligations apply.
 
 ## Add an allow policy
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, subject } from '@capability-ui/core';
+import { Grantbound, subject } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const user = subject('user:maya', { role: 'analyst', workspace: 'acme' });
 
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'maya-read-reports',
   principal: { id: user.id },
   operation: 'read',
@@ -32,7 +32,7 @@ cup.policy.allow({
   priority: 20,
 });
 
-const decision = await cup.authorize({
+const decision = await grantbound.authorize({
   subject: user,
   operation: 'read',
   resource: { id: 'reports.monthly' },
@@ -77,7 +77,7 @@ Checking the decision is the read itself:
   "method": "resources/read",
   "params": {
     "subjectId": "user:maya",
-    "uri": "cup://reports.monthly",
+    "uri": "grantbound://reports.monthly",
     "context": { "workspace": "acme", "purpose": "monthly-review" }
   }
 }
@@ -87,14 +87,14 @@ Checking the decision is the read itself:
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"maya-read-reports","principalId":"user:maya","operation":"read","resourceId":"reports.monthly","priority":20,"scope":{"workspace":"acme"}}' \
   --confirm
 
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --purpose monthly-review --context '{"workspace":"acme"}' \
-  resources read cup://reports.monthly
+  resources read grantbound://reports.monthly
 ```
 
 </TabItem>
@@ -104,16 +104,16 @@ The `effect` is supplied by `allow()` or `deny()`. Callers cannot accidentally t
 
 ## Principal selectors
 
-CUP supports four selectors:
+Grantbound supports four selectors:
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-cup.policy.allow({ id: 'by-id', principal: { id: 'user:maya' }, operation: 'read', resource: { id: 'r' }, priority: 10 });
-cup.policy.allow({ id: 'by-role', principal: { role: 'analyst' }, operation: 'read', resource: { id: 'r' }, priority: 10 });
-cup.policy.allow({ id: 'by-type', principal: { type: 'agent' }, operation: 'execute', resource: { id: 'tool' }, priority: 10 });
-cup.policy.allow({ id: 'any-subject', principal: { any: true }, operation: 'discover', resource: { id: 'r' }, priority: 1 });
+grantbound.policy.allow({ id: 'by-id', principal: { id: 'user:maya' }, operation: 'read', resource: { id: 'r' }, priority: 10 });
+grantbound.policy.allow({ id: 'by-role', principal: { role: 'analyst' }, operation: 'read', resource: { id: 'r' }, priority: 10 });
+grantbound.policy.allow({ id: 'by-type', principal: { type: 'agent' }, operation: 'execute', resource: { id: 'tool' }, priority: 10 });
+grantbound.policy.allow({ id: 'any-subject', principal: { any: true }, operation: 'discover', resource: { id: 'r' }, priority: 1 });
 ```
 
 </TabItem>
@@ -145,7 +145,7 @@ Role, type, and `any` selectors are host policy fields. Expose them on `workspac
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"by-id","principalId":"user:maya","operation":"read","resourceId":"r","priority":10}' \
   --confirm
@@ -162,14 +162,14 @@ A policy can target one operation or an array of operations. Keep policies narro
 
 ## Decision precedence
 
-CUP first finds matching, unexpired policies. It takes the highest priority among those matches. If any policy at that priority denies, the result is denied. Otherwise, an allow at that priority succeeds. Lower-priority rules do not override the highest-priority decision.
+Grantbound first finds matching, unexpired policies. It takes the highest priority among those matches. If any policy at that priority denies, the result is denied. Otherwise, an allow at that priority succeeds. Lower-priority rules do not override the highest-priority decision.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-cup.policy.allow({ id: 'team-read', principal: { role: 'analyst' }, operation: 'read', resource: { id: 'reports.monthly' }, priority: 10 });
-cup.policy.deny({ id: 'restricted-user', principal: { id: 'user:maya' }, operation: 'read', resource: { id: 'reports.monthly' }, priority: 20 });
+grantbound.policy.allow({ id: 'team-read', principal: { role: 'analyst' }, operation: 'read', resource: { id: 'reports.monthly' }, priority: 10 });
+grantbound.policy.deny({ id: 'restricted-user', principal: { id: 'user:maya' }, operation: 'read', resource: { id: 'reports.monthly' }, priority: 20 });
 ```
 
 </TabItem>
@@ -195,19 +195,19 @@ cup.policy.deny({ id: 'restricted-user', principal: { id: 'user:maya' }, operati
 }
 ```
 
-Maya's next `resources/read` returns `CUP_NOT_AUTHORIZED:EXPLICIT_DENY`.
+Maya's next `resources/read` returns `GB_NOT_AUTHORIZED:EXPLICIT_DENY`.
 
 </TabItem>
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.denyPolicy \
   --args '{"id":"restricted-user","principalId":"user:maya","operation":"read","resourceId":"reports.monthly","priority":20}' \
   --confirm
 
-cup --host ./dist/setup.js --subject user:maya \
-  resources read cup://reports.monthly
+grantbound --host ./dist/setup.js --subject user:maya \
+  resources read grantbound://reports.monthly
 ```
 
 </TabItem>
@@ -218,12 +218,12 @@ cup --host ./dist/setup.js --subject user:maya \
 Use the helpers for common checks. A condition receives the complete authorization request, including the proposed input for action calls.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { conditions } from '@capability-ui/core';
+import { conditions } from '@grantbound/core';
 
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'small-campaign-only',
   principal: { role: 'marketing' },
   operation: 'execute',
@@ -259,7 +259,7 @@ A different purpose or too many recipients is `NO_MATCHING_ALLOW` on the same to
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:marketing \
+grantbound --host ./dist/setup.js --subject user:marketing \
   --purpose customer-follow-up \
   tools call mail.send \
   --args '{"recipients":["a@example.com"],"body":"Hello"}' \

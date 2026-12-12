@@ -10,23 +10,23 @@ import TabItem from '@theme/TabItem';
 
 # Subscriptions and revocation
 
-Subscriptions let a client receive changes for a resource after CUP authorizes a read subscription. The reference implementation provides an in-process event interface. A transport host can forward those events to WebSocket, SSE, native, or MCP subscribers.
+Subscriptions let a client receive changes for a resource after Grantbound authorizes a read subscription. The reference implementation provides an in-process event interface. A transport host can forward those events to WebSocket, SSE, native, or MCP subscribers.
 
 ## Subscribe
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, subject, type ResourceEvent } from '@capability-ui/core';
+import { Grantbound, subject, type ResourceEvent } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const user = subject('user:maya', { role: 'analyst', workspace: 'acme' });
 const resource = { id: 'crm.accounts', type: 'data' as const, version: '1.0', sensitivity: 'confidential' as const, schema: { type: 'array' } };
-cup.register(resource);
-cup.policy.allow({ id: 'read-accounts', principal: { id: user.id }, operation: 'read', resource: { id: resource.id }, priority: 10 });
+grantbound.register(resource);
+grantbound.policy.allow({ id: 'read-accounts', principal: { id: user.id }, operation: 'read', resource: { id: resource.id }, priority: 10 });
 
-const subscription = await cup.subscribe({
+const subscription = await grantbound.subscribe({
   subject: user,
   resource: resource.id,
   events: ['updated', 'deleted', 'access_removed'],
@@ -41,7 +41,7 @@ subscription.on('access_removed', event => {
   subscription.close();
 });
 
-cup.publish({ resource: { id: resource.id }, type: 'updated', data: { id: 'acct-1' } });
+grantbound.publish({ resource: { id: resource.id }, type: 'updated', data: { id: 'acct-1' } });
 ```
 
 </TabItem>
@@ -54,7 +54,7 @@ cup.publish({ resource: { id: resource.id }, type: 'updated', data: { id: 'acct-
   "method": "resources/subscribe",
   "params": {
     "subjectId": "user:maya",
-    "uri": "cup://crm.accounts",
+    "uri": "grantbound://crm.accounts",
     "events": ["updated", "deleted", "access_removed"],
     "context": { "workspace": "acme", "purpose": "live-dashboard" }
   }
@@ -66,7 +66,7 @@ cup.publish({ resource: { id: resource.id }, type: 'updated', data: { id: 'acct-
 
 ```bash
 # The reference CLI issues one JSON-RPC request. Long-lived notification
-# streams belong to the MCP transport host, not to a single cup process.
+# streams belong to the MCP transport host, not to a single grantbound process.
 echo 'Use MCP resources/subscribe over streamable HTTP or stdio.'
 ```
 

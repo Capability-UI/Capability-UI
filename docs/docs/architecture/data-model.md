@@ -1,19 +1,19 @@
 ---
 id: data-model
-title: CUP data model
+title: Grantbound data model
 sidebar_label: Data model
-description: Map CUP subjects, resources, capabilities, policies, grants, decisions, and receipts to relational tables.
+description: Map Grantbound subjects, resources, capabilities, policies, grants, decisions, and receipts to relational tables.
 ---
 
-# CUP data model
+# Grantbound data model
 
-The current package is an in-memory reference runtime. It stores resources, capabilities, policies, delegations, subscriptions, and prepared decisions inside one `CapabilityUI` instance. It does **not** turn TypeScript objects into SQL automatically.
+The current package is an in-memory reference runtime. It stores resources, capabilities, policies, delegations, subscriptions, and prepared decisions inside one `Grantbound` instance. It does **not** turn TypeScript objects into SQL automatically.
 
 For a production deployment, your application needs a persistence layer that maps those objects to tables and loads the current policy/resource state into the authorization boundary. This page defines one PostgreSQL model and shows the repository boundary around it.
 
 ## Domain objects and relationships
 
-CUP has two kinds of objects that are easy to confuse:
+Grantbound has two kinds of objects that are easy to confuse:
 
 - A **resource** is something a subject may discover, inspect, or read. It can represent application data, an agent, a workflow, a generated view, or a capability.
 - A **capability** is an executable resource. It adds an operation, input and output schemas, side-effect descriptions, risk, confirmation, idempotency, reversibility, and a host handler.
@@ -56,7 +56,7 @@ This schema uses JSONB for policy selectors, schemas, scopes, obligations, and r
 ```sql
 create extension if not exists pgcrypto;
 
-create table cup_subjects (
+create table gb_subjects (
   id text primary key,
   subject_type text not null check (subject_type in ('user', 'agent', 'service', 'group')),
   authenticated boolean not null default true,
@@ -65,13 +65,13 @@ create table cup_subjects (
   updated_at timestamptz not null default now()
 );
 
-create table cup_resources (
+create table gb_resources (
   id text primary key,
   resource_type text not null check (resource_type in ('data', 'capability', 'workflow', 'view', 'agent')),
   version text not null,
   sensitivity text not null check (sensitivity in ('public', 'personal', 'confidential', 'restricted')),
   schema_json jsonb not null,
-  owner_subject_id text references cup_subjects(id),
+  owner_subject_id text references gb_subjects(id),
   metadata jsonb not null default '{}'::jsonb,
   active boolean not null default true,
   created_at timestamptz not null default now(),
@@ -79,8 +79,8 @@ create table cup_resources (
   unique (id, version)
 );
 
-create table cup_capabilities (
-  resource_id text primary key references cup_resources(id) on delete cascade,
+create table gb_capabilities (
+  resource_id text primary key references gb_resources(id) on delete cascade,
   operation text not null check (operation in ('discover', 'inspect', 'read', 'create', 'update', 'delete', 'move', 'execute', 'share', 'delegate')),
   input_schema jsonb not null,
   output_schema jsonb not null,
@@ -93,13 +93,13 @@ create table cup_capabilities (
   updated_at timestamptz not null default now()
 );
 
-create table cup_policies (
+create table gb_policies (
   id uuid primary key default gen_random_uuid(),
   policy_key text not null unique,
   effect text not null check (effect in ('allow', 'deny')),
   principal jsonb not null,
   operation jsonb not null,
-  resource_id text not null references cup_resources(id),
+  resource_id text not null references gb_resources(id),
   scope jsonb,
   conditions jsonb not null default '[]'::jsonb,
   obligations jsonb not null default '[]'::jsonb,
@@ -110,19 +110,19 @@ create table cup_policies (
   updated_at timestamptz not null default now()
 );
 
-create index cup_policies_resource_priority
-  on cup_policies (resource_id, priority desc)
+create index gb_policies_resource_priority
+  on gb_policies (resource_id, priority desc)
   where active = true;
 create index cup_policies_expiry
-  on cup_policies (expires_at)
+  on gb_policies (expires_at)
   where active = true and expires_at is not null;
-create index cup_resources_type on cup_resources (resource_type) where active = true;
+create index cup_resources_type on gb_resources (resource_type) where active = true;
 
-create table cup_delegation_grants (
+create table gb_delegation_grants (
   id uuid primary key default gen_random_uuid(),
-  from_subject_id text not null references cup_subjects(id),
-  to_subject_id text not null references cup_subjects(id),
-  capability_id text not null references cup_capabilities(resource_id),
+  from_subject_id text not null references gb_subjects(id),
+  to_subject_id text not null references gb_subjects(id),
+  capability_id text not null references gb_capabilities(resource_id),
   operations jsonb not null,
   scope jsonb,
   purpose text,
@@ -133,14 +133,14 @@ create table cup_delegation_grants (
 );
 
 create index cup_grants_recipient_expiry
-  on cup_delegation_grants (to_subject_id, expires_at)
+  on gb_delegation_grants (to_subject_id, expires_at)
   where revoked_at is null;
 
-create table cup_receipts (
+create table gb_receipts (
   id uuid primary key,
   request_id uuid not null,
   status text not null check (status in ('succeeded', 'failed', 'denied')),
-  actor_id text not null references cup_subjects(id),
+  actor_id text not null references gb_subjects(id),
   actor_type text not null,
   capability_id text not null,
   operation text,
@@ -151,14 +151,14 @@ create table cup_receipts (
   created_at timestamptz not null
 );
 
-create index cup_receipts_actor_time on cup_receipts (actor_id, created_at desc);
-create index cup_receipts_capability_time on cup_receipts (capability_id, created_at desc);
-create index cup_receipts_request on cup_receipts (request_id);
+create index gb_receipts_actor_time on gb_receipts (actor_id, created_at desc);
+create index cup_receipts_capability_time on gb_receipts (capability_id, created_at desc);
+create index cup_receipts_request on gb_receipts (request_id);
 
-create table cup_prepared_actions (
+create table gb_prepared_actions (
   request_id uuid primary key,
-  subject_id text not null references cup_subjects(id),
-  capability_id text not null references cup_capabilities(resource_id),
+  subject_id text not null references gb_subjects(id),
+  capability_id text not null references gb_capabilities(resource_id),
   input_hash text not null,
   input_json jsonb not null,
   decision jsonb not null,
@@ -171,7 +171,7 @@ create table cup_prepared_actions (
 
 ## Why the schema uses JSONB
 
-CUP schemas and scopes are intentionally extensible JSON values. JSONB avoids a migration for every new schema property or condition. The columns that control joins and audit queries remain relational: IDs, types, priority, expiration, status, hashes, and timestamps.
+Grantbound schemas and scopes are intentionally extensible JSON values. JSONB avoids a migration for every new schema property or condition. The columns that control joins and audit queries remain relational: IDs, types, priority, expiration, status, hashes, and timestamps.
 
 Use generated columns or separate relational tables when you need frequent queries inside JSON values. For example, if every policy is tenant-scoped, store `tenant_id` as a required typed column and keep the full scope JSONB as a snapshot. Do not depend on a JSONB filter alone for tenant isolation.
 
@@ -180,23 +180,23 @@ Use generated columns or separate relational tables when you need frequent queri
 The in-memory implementation increments a process-local policy revision. A database-backed service should use a durable version:
 
 ```sql
-create table cup_policy_revisions (
+create table gb_policy_revisions (
   singleton boolean primary key default true check (singleton),
   version bigint not null default 0,
   updated_at timestamptz not null default now()
 );
-insert into cup_policy_revisions (singleton, version) values (true, 0)
+insert into gb_policy_revisions (singleton, version) values (true, 0)
 on conflict (singleton) do nothing;
 ```
 
-When a policy changes, update the policy row and revision in one transaction. A preparation reads the revision and stores it in `cup_prepared_actions`. Execution compares the stored value to the current value before invoking the handler.
+When a policy changes, update the policy row and revision in one transaction. A preparation reads the revision and stores it in `gb_prepared_actions`. Execution compares the stored value to the current value before invoking the handler.
 
 ## Repository boundary
 
-The repository translates rows into CUP values. It does not contain the handler or UI logic.
+The repository translates rows into Grantbound values. It does not contain the handler or UI logic.
 
 ```ts
-import type { Policy, Resource, Subject } from '@capability-ui/core';
+import type { Policy, Resource, Subject } from '@grantbound/core';
 
 export interface CupStore {
   getPolicyVersion(): Promise<string>;
@@ -218,7 +218,7 @@ export class PostgresCupStore implements CupStore {
 
   async getPolicyVersion(): Promise<string> {
     const result = await this.db.query<{ version: string }>(
-      'select version::text from cup_policy_revisions where singleton = true',
+      'select version::text from gb_policy_revisions where singleton = true',
     );
     return `policy-${result.rows[0]?.version ?? '0'}`;
   }
@@ -226,12 +226,12 @@ export class PostgresCupStore implements CupStore {
   async appendReceipt(receipt: any): Promise<void> {
     await this.db.query('begin');
     await this.db.query(
-      `insert into cup_subjects (id, subject_type, authenticated, attributes)
+      `insert into gb_subjects (id, subject_type, authenticated, attributes)
        values ($1, $2, true, '{}'::jsonb) on conflict (id) do nothing`,
       [receipt.actor.id, receipt.actor.type],
     );
     await this.db.query(
-      `insert into cup_receipts
+      `insert into gb_receipts
         (id, request_id, status, actor_id, actor_type, capability_id,
          input_hash, decision, result_summary, created_at)
        values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)`,
@@ -250,7 +250,7 @@ export class PostgresCupStore implements CupStore {
     // The adapter should enforce tenant predicates in its own SQL query.
     const result = await this.db.query<any>(
       `select id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata
-       from cup_resources where active = true order by id`,
+       from gb_resources where active = true order by id`,
     );
     return result.rows.map(row => ({
       id: row.id,
@@ -275,14 +275,14 @@ The example intentionally leaves policy decoding and prepared-action persistence
 
 ## Loading SQL state into the runtime
 
-The current `CapabilityUI` class accepts resources and policies through `register()` and `cup.policy.allow()` or `deny()`. A bootstrap step can load SQL definitions into that runtime:
+The current `Grantbound` class accepts resources and policies through `register()` and `grantbound.policy.allow()` or `deny()`. A bootstrap step can load SQL definitions into that runtime:
 
 ```ts
-import { CapabilityUI, type Policy } from '@capability-ui/core';
+import { Grantbound, type Policy } from '@grantbound/core';
 
-async function createCup(store: CupStore): Promise<CapabilityUI> {
-  const cup = new CapabilityUI();
-  for (const resource of await store.listActiveResources()) cup.register(resource);
+async function createCup(store: CupStore): Promise<Grantbound> {
+  const grantbound = new Grantbound();
+  for (const resource of await store.listActiveResources()) grantbound.register(resource);
 
   // The reference PolicyStore has no bulk import method yet. A production
   // integration should add an explicit import API rather than reaching into
@@ -290,9 +290,9 @@ async function createCup(store: CupStore): Promise<CapabilityUI> {
   const policies = await loadPolicies(store);
   for (const policy of policies) {
     const { effect, ...input } = policy;
-    effect === 'allow' ? cup.policy.allow(input) : cup.policy.deny(input);
+    effect === 'allow' ? grantbound.policy.allow(input) : grantbound.policy.deny(input);
   }
-  return cup;
+  return grantbound;
 }
 
 async function loadPolicies(store: CupStore): Promise<Policy[]> {
@@ -314,9 +314,9 @@ Use separate transactions for separate guarantees:
 
 ## Migration strategy
 
-Start with the tables above in a migration tool such as Prisma Migrate, Drizzle Kit, Knex, Flyway, or plain SQL migrations. Seed a small resource and policy set. Run the CUP conformance tests against both the in-memory runtime and the SQL repository. Compare decisions and reason codes before moving traffic.
+Start with the tables above in a migration tool such as Prisma Migrate, Drizzle Kit, Knex, Flyway, or plain SQL migrations. Seed a small resource and policy set. Run the Grantbound conformance tests against both the in-memory runtime and the SQL repository. Compare decisions and reason codes before moving traffic.
 
-The important distinction is this: CUP defines the authorization semantics. PostgreSQL stores the durable facts. Your application still needs the repository, migration, transaction, cache invalidation, and handler registry that connect those two layers.
+The important distinction is this: Grantbound defines the authorization semantics. PostgreSQL stores the durable facts. Your application still needs the repository, migration, transaction, cache invalidation, and handler registry that connect those two layers.
 '''
 path=root/'architecture/data-model.md'
 path.parent.mkdir(parents=True,exist_ok=True)

@@ -1,6 +1,6 @@
 ---
 id: generative-ui
-title: Generative UI with CUP
+title: Generative UI with Grantbound
 sidebar_label: Generative UI
 description: Turn an AuthorizedView into forms, tables, and action controls without treating the screen as the security boundary.
 ---
@@ -9,9 +9,9 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 import {PrincipalScreens, RedactionCompare, VisibilityGallery} from '@site/src/components/GenUiExamples';
 
-# Generative UI with CUP
+# Generative UI with Grantbound
 
-A generated interface is a presentation of an `AuthorizedView`. CUP decides what exists for this subject, this purpose, and this policy version. The renderer only maps that document onto controls.
+A generated interface is a presentation of an `AuthorizedView`. Grantbound decides what exists for this subject, this purpose, and this policy version. The renderer only maps that document onto controls.
 
 Do not hide a button and call that authorization. The same view can drive a web form, a mobile sheet, a voice prompt, or no UI at all. Execution still goes through `prepare` and `execute` (or MCP `tools/call`).
 
@@ -22,7 +22,7 @@ The frames below are a real renderer for a fake `AuthorizedView`. Switch the pri
 ## The rendering contract
 
 ```ts
-import type { AuthorizedView, RendererAdapter } from '@capability-ui/core';
+import type { AuthorizedView, RendererAdapter } from '@grantbound/core';
 
 type UiTree = {
   kind: 'screen';
@@ -62,10 +62,10 @@ const renderer: RendererAdapter<UiTree> = {
 `project()` is the only input the renderer should need. MCP `tools/list` plus `resources/list` is the same projection.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const view = await cup.project({
+const view = await grantbound.project({
   subject: admin,
   goal: 'review contacts and send a note',
   context: { purpose: 'account_review', channel: 'web' },
@@ -105,12 +105,12 @@ const screen = renderer.render(view, { kind: 'screen', title: '', sections: [] }
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   --goal "review contacts and send a note" \
   --purpose account_review --context '{"channel":"web"}' \
   tools list
 
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   --purpose account_review --context '{"channel":"web"}' \
   resources list
 ```
@@ -133,11 +133,11 @@ cup --host ./dist/setup.js --subject user:admin \
 A read-only collaborator and an owner can share one renderer. The view differs, so the screen differs.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const ownerView = await cup.project({ subject: admin, context: { channel: 'web' } });
-const memberView = await cup.project({ subject: bob, context: { channel: 'web' } });
+const ownerView = await grantbound.project({ subject: admin, context: { channel: 'web' } });
+const memberView = await grantbound.project({ subject: bob, context: { channel: 'web' } });
 ```
 
 </TabItem>
@@ -155,8 +155,8 @@ const memberView = await cup.project({ subject: bob, context: { channel: 'web' }
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin tools list
-cup --host ./dist/setup.js --subject user:bob tools list
+grantbound --host ./dist/setup.js --subject user:admin tools list
+grantbound --host ./dist/setup.js --subject user:bob tools list
 ```
 
 </TabItem>
@@ -169,7 +169,7 @@ Bob's generated screen has a contacts table and no create-resource form. Admin's
 A capability already carries JSON Schema, risk, confirmation, and side effects. The form should copy those fields, not invent a second contract. Try that path in the Admin screen above: Preview, then Confirm and send. Edit after preview to see that confirmation is bound to the reviewed input.
 
 ```tsx
-import type { AuthorizedCapability } from '@capability-ui/core';
+import type { AuthorizedCapability } from '@grantbound/core';
 
 function ActionForm({ capability, onPropose }: {
   capability: AuthorizedCapability;
@@ -199,13 +199,13 @@ function ActionForm({ capability, onPropose }: {
 }
 ```
 
-When the user submits, call `prepare`, show `prepared.preview`, then `execute` with the confirmation hash and the action token from the view. If the renderer posts a different payload than the preview, CUP denies it.
+When the user submits, call `prepare`, show `prepared.preview`, then `execute` with the confirmation hash and the action token from the view. If the renderer posts a different payload than the preview, Grantbound denies it.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const prepared = await cup.prepare({
+const prepared = await grantbound.prepare({
   subject: admin,
   capability: 'mail.send',
   input,
@@ -214,7 +214,7 @@ const prepared = await cup.prepare({
 
 showPreview(prepared.preview);
 
-const receipt = await cup.execute({
+const receipt = await grantbound.execute({
   ...prepared.request,
   actionToken: capability.actionToken,
   confirmation: { inputHash: prepared.inputHash, confirmedBy: admin.id },
@@ -246,7 +246,7 @@ const receipt = await cup.execute({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   --purpose personal_message --context '{"channel":"web"}' \
   tools call mail.send \
   --args '{"to":["person@example.com"],"body":"Hello"}' \
@@ -263,10 +263,10 @@ Redaction belongs in the data, not in the stylesheet. If `fields` marks `phone` 
 <RedactionCompare />
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const page = await cup.read({
+const page = await grantbound.read({
   subject: bob,
   resource: 'crm.contacts',
   scope: { workspaceId: 'acme' },
@@ -284,7 +284,7 @@ const page = await cup.read({
   "method": "resources/read",
   "params": {
     "subjectId": "user:bob",
-    "uri": "cup://crm.contacts",
+    "uri": "grantbound://crm.contacts",
     "context": { "workspaceId": "acme", "channel": "web" }
   }
 }
@@ -294,9 +294,9 @@ const page = await cup.read({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:bob \
+grantbound --host ./dist/setup.js --subject user:bob \
   --context '{"workspaceId":"acme","channel":"web"}' \
-  resources read cup://crm.contacts
+  resources read grantbound://crm.contacts
 ```
 
 </TabItem>
@@ -304,7 +304,7 @@ cup --host ./dist/setup.js --subject user:bob \
 
 ## One view, several surfaces
 
-Keep the renderer replaceable. CUP does not ship React, Web Components, or SwiftUI. Each surface implements `RendererAdapter<T>`:
+Keep the renderer replaceable. Grantbound does not ship React, Web Components, or SwiftUI. Each surface implements `RendererAdapter<T>`:
 
 - Web: forms and tables from `inputSchema` and readable resources.
 - Mobile: one primary action and a compact record list.
@@ -318,13 +318,13 @@ If a principal's access changes while a screen is open, the next `execute` uses 
 Assert the view, then assert that a forged control still fails:
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const view = await cup.project({ subject: bob, context: { channel: 'web' } });
+const view = await grantbound.project({ subject: bob, context: { channel: 'web' } });
 assert.equal(view.capabilities.some(c => c.id === 'mail.send'), false);
 
-const forged = await cup.execute({
+const forged = await grantbound.execute({
   subject: bob,
   capability: 'mail.send',
   input: { to: ['everyone@example.com'], body: 'Hello' },
@@ -354,8 +354,8 @@ assert.equal(forged.status, 'denied');
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:bob tools list
-cup --host ./dist/setup.js --subject user:bob \
+grantbound --host ./dist/setup.js --subject user:bob tools list
+grantbound --host ./dist/setup.js --subject user:bob \
   tools call mail.send \
   --args '{"to":["everyone@example.com"],"body":"Hello"}'
 ```

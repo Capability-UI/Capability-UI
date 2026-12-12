@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Idempotent Cloud Agent setup for Capability UI.
+# Idempotent Cloud Agent setup for Grantbound.
 # Runs after the repository is checked out. Safe to run repeatedly.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-echo "== Capability UI core =="
+echo "== Grantbound core =="
 npm install
 npm run build
 

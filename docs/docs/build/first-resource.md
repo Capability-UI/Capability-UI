@@ -10,15 +10,15 @@ import TabItem from '@theme/TabItem';
 
 # Register your first resource
 
-A data resource describes what can be read. Its `read` function is the adapter boundary between CUP and your application service. Registering the handler is host code. Discovering and reading it is the same operation over CUP, MCP, or the CLI.
+A data resource describes what can be read. Its `read` function is the adapter boundary between Grantbound and your application service. Registering the handler is host code. Discovering and reading it is the same operation over Grantbound, MCP, or the CLI.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, subject, type Resource } from '@capability-ui/core';
+import { Grantbound, subject, type Resource } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const analyst = subject('user:maya', { role: 'analyst', workspace: 'acme' });
 
 const tickets: Resource = {
@@ -51,7 +51,7 @@ const tickets: Resource = {
   },
 };
 
-cup.register(tickets);
+grantbound.register(tickets);
 ```
 
 </TabItem>
@@ -94,12 +94,12 @@ After the resource exists, clients never call `register()`. They list and read:
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.addResource \
   --args '{"resourceId":"support.tickets","name":"Support tickets","sensitivity":"confidential"}' \
   --confirm --idempotency-key add-support-tickets-v1
 
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --context '{"workspace":"acme"}' --purpose support-review \
   resources list
 ```
@@ -112,10 +112,10 @@ The MCP and CLI tabs assume Stage 1 exposed `workspace.addResource`. The handler
 ## Allow discovery and reads separately
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'analyst-discover-tickets',
   principal: { id: analyst.id },
   operation: 'discover',
@@ -124,7 +124,7 @@ cup.policy.allow({
   priority: 10,
 });
 
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'analyst-read-ticket-summary',
   principal: { id: analyst.id },
   operation: 'read',
@@ -134,13 +134,13 @@ cup.policy.allow({
   priority: 10,
 });
 
-const available = await cup.discover({
+const available = await grantbound.discover({
   subject: analyst,
   purpose: 'support-review',
   context: { workspace: 'acme', purpose: 'support-review' },
 });
 
-const result = await cup.read({
+const result = await grantbound.read({
   subject: analyst,
   resource: tickets.id,
   query: { status: 'open' },
@@ -187,7 +187,7 @@ console.log(result.receiptId);
   "method": "resources/read",
   "params": {
     "subjectId": "user:maya",
-    "uri": "cup://support.tickets",
+    "uri": "grantbound://support.tickets",
     "context": { "workspace": "acme", "purpose": "support-review", "query": { "status": "open" } }
   }
 }
@@ -197,18 +197,18 @@ console.log(result.receiptId);
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"analyst-read-ticket-summary","principalId":"user:maya","operation":"read","resourceId":"support.tickets","priority":10,"scope":{"workspace":"acme"},"redactFields":["internalNotes"]}' \
   --confirm
 
-cup --host ./dist/setup.js --subject user:maya \
+grantbound --host ./dist/setup.js --subject user:maya \
   --context '{"workspace":"acme","query":{"status":"open"}}' \
   --purpose support-review \
-  resources read cup://support.tickets
+  resources read grantbound://support.tickets
 ```
 
 </TabItem>
 </Tabs>
 
-The adapter receives the query and field request, but the policy decision controls whether CUP returns the result. A production adapter should enforce tenant filtering in the query itself as well.
+The adapter receives the query and field request, but the policy decision controls whether Grantbound returns the result. A production adapter should enforce tenant filtering in the query itself as well.

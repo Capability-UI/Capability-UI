@@ -1,5 +1,5 @@
 {
-  "name": "capability-ui-examples",
+  "name": "grantbound-examples",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
     "test": "tsx --test smoke.test.ts"
   },
   "dependencies": {
-    "@capability-ui/core": "file:..",
+    "@grantbound/core": "file:..",
     "sql.js": "^1.12.0"
   },
   "devDependencies": {

@@ -1,7 +1,7 @@
 ---
 id: api-reference
 title: API reference
-description: Public exports in @capability-ui/core.
+description: Public exports in @grantbound/core.
 ---
 
 # API reference
@@ -10,9 +10,9 @@ The TypeScript declarations in `src/index.ts` are the source of truth. This page
 
 ## Main runtime
 
-### `CapabilityUI`
+### `Grantbound`
 
-- `new CapabilityUI(receipts | options)` creates a runtime. Options include `receipts`, `confirmationKey`, `writeDeniedReceipts`, and `summarizeResult`.
+- `new Grantbound(receipts | options)` creates a runtime. Options include `receipts`, `confirmationKey`, `writeDeniedReceipts`, and `summarizeResult`.
 - `register(resource)` registers a `Resource` or `Capability`.
 - `registerAdapter(adapter)` attaches a `ResourceAdapter` or `ExecutionAdapter` to a registered resource.
 - `authorize(request)` returns a `Decision`. Unmatched unauthenticated requests use `NO_ACCOUNT`; unmatched authenticated requests use `NO_MATCHING_ALLOW`.
@@ -35,7 +35,7 @@ import {
   inMemoryReceipts,
   resource,
   subject,
-} from '@capability-ui/core';
+} from '@grantbound/core';
 ```
 
 - `subject(id, attributes?, authenticated?)` creates the example subject shape. Use verified identity data in production.
@@ -43,9 +43,9 @@ import {
 - `capability(id)` creates a capability `ResourceRef`.
 - `defineCapability(config)` adds `type: 'capability'` to a capability definition.
 - `inMemoryReceipts()` creates a development/test `MemoryReceiptSink`.
-- `createCapabilityUI(options)` creates a runtime, optionally registering resources and injecting a receipt sink.
+- `createGrantbound(options)` creates a runtime, optionally registering resources and injecting a receipt sink.
 - `canonicalConfirmationHash({ capability, operation, input, policyVersion }, confirmationKey?)` is the confirmation digest. `canonicalInputHash` remains for non-confirmation hashing.
-- `stripReceiptContent(receipt)`, `scrubReceiptsForResource(receipts, resourceId)`, and `cup.scrubForResource(resourceId)` drop summaries and confirmation material after a hard delete. Persistence stores implement the same method.
+- `stripReceiptContent(receipt)`, `scrubReceiptsForResource(receipts, resourceId)`, and `grantbound.scrubForResource(resourceId)` drop summaries and confirmation material after a hard delete. Persistence stores implement the same method.
 - `verifyActionToken(view, token)` finds a token in an authorized view for client-side routing.
 - `conditions.purposeIs(value)` matches the request purpose.
 - `conditions.recipientCountAtMost(max)` checks an array named `recipients` in proposed input.
@@ -65,16 +65,16 @@ import {
 
 ## MCP profile
 
-- `createMCPServer({ cup, name, authenticate? })` returns an object with `handle(request)`.
+- `createMCPServer({ grantbound, name, authenticate? })` returns an object with `handle(request)`.
 - Supported methods in the reference profile: `initialize`, `resources/list`, `resources/read`, `resources/templates/list`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`, and `resources/subscribe`.
 - `tools/call` forwards confirmation, idempotency keys, action tokens, and delegation grants when the client supplies them.
 - The MCP profile is transport-neutral. Host it behind HTTP, WebSocket, stdio, or another framing layer.
 
 ## CLI profile
 
-- `runCupCli({ cup, argv })` maps `cup resources list` and `cup tools call` onto those MCP methods.
-- `createCupCli({ cup })` binds a host runtime for scripts and tests.
-- The `cup` binary loads `--host <module>` and prints the JSON-RPC response.
+- `runGrantboundCli({ grantbound, argv })` maps `grantbound resources list` and `grantbound tools call` onto those MCP methods.
+- `createGrantboundCli({ grantbound })` binds a host runtime for scripts and tests.
+- The `grantbound` binary loads `--host <module>` and prints the JSON-RPC response.
 
 ## Adapter contracts
 
@@ -84,7 +84,7 @@ import {
 - `PolicyAdapter` describes an external policy engine integration.
 - `RendererAdapter<T>` converts an `AuthorizedView` into a client-specific presentation.
 
-These interfaces describe integration boundaries. The current `CapabilityUI` instance remains the in-memory reference evaluator; SQL-backed policy and resource stores must be implemented by the host as described in [CUP data model](architecture/data-model).
+These interfaces describe integration boundaries. The current `Grantbound` instance remains the in-memory reference evaluator; SQL-backed policy and resource stores must be implemented by the host as described in [Grantbound data model](architecture/data-model).
 
 ## TypeScript imports
 

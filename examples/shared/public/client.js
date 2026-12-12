@@ -1,4 +1,4 @@
-const baseMeta = document.querySelector('meta[name="cup-base"]');
+const baseMeta = document.querySelector('meta[name="grantbound-base"]');
 export const BASE = baseMeta?.getAttribute('content') ?? '';
 
 export function href(path) {

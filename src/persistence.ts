@@ -23,7 +23,7 @@ function subjectRowFromActor(actor: Receipt['actor']): { id: string; type: strin
   return { id: actor.id, type: actor.type, authenticated: true };
 }
 
-export interface CupPersistence {
+export interface GrantboundPersistence {
   policyVersion(): Promise<string>;
   resources(): Promise<Resource[]>;
   saveResource?(resource: Resource): Promise<void>;
@@ -41,28 +41,28 @@ export interface CupPersistence {
   consumePreparedAction?(requestId: string): Promise<void>;
 }
 
-export const CUP_POSTGRES_SCHEMA = /* sql */ `
+export const GRANTBOUND_POSTGRES_SCHEMA = /* sql */ `
 create extension if not exists pgcrypto;
-create table if not exists cup_subjects (
+create table if not exists gb_subjects (
   id text primary key,
   subject_type text not null,
   authenticated boolean not null default true,
   attributes jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
-create table if not exists cup_resources (
+create table if not exists gb_resources (
   id text primary key,
   resource_type text not null,
   version text not null,
   sensitivity text not null,
   schema_json jsonb not null,
-  owner_subject_id text references cup_subjects(id),
+  owner_subject_id text references gb_subjects(id),
   metadata jsonb not null default '{}'::jsonb,
   active boolean not null default true,
   updated_at timestamptz not null default now()
 );
-create table if not exists cup_capabilities (
-  resource_id text primary key references cup_resources(id) on delete cascade,
+create table if not exists gb_capabilities (
+  resource_id text primary key references gb_resources(id) on delete cascade,
   operation text not null,
   input_schema jsonb not null,
   output_schema jsonb not null,
@@ -73,13 +73,13 @@ create table if not exists cup_capabilities (
   reversibility text not null,
   handler_key text not null
 );
-create table if not exists cup_policies (
+create table if not exists gb_policies (
   id uuid primary key default gen_random_uuid(),
   policy_key text not null unique,
   effect text not null,
   principal jsonb not null,
   operation jsonb not null,
-  resource_id text not null references cup_resources(id),
+  resource_id text not null references gb_resources(id),
   scope jsonb,
   conditions jsonb not null default '[]'::jsonb,
   obligations jsonb not null default '[]'::jsonb,
@@ -90,10 +90,10 @@ create table if not exists cup_policies (
   active boolean not null default true,
   updated_at timestamptz not null default now()
 );
-create table if not exists cup_prepared_actions (
+create table if not exists gb_prepared_actions (
   request_id uuid primary key,
-  subject_id text not null references cup_subjects(id),
-  capability_id text not null references cup_capabilities(resource_id),
+  subject_id text not null references gb_subjects(id),
+  capability_id text not null references gb_capabilities(resource_id),
   input_hash text not null,
   input_json jsonb not null,
   decision jsonb not null,
@@ -102,22 +102,22 @@ create table if not exists cup_prepared_actions (
   expires_at timestamptz,
   consumed_at timestamptz
 );
-create table if not exists cup_delegation_grants (
+create table if not exists gb_delegation_grants (
   id text primary key,
-  from_subject_id text not null references cup_subjects(id),
-  to_subject_id text not null references cup_subjects(id),
-  capability_id text not null references cup_capabilities(resource_id),
+  from_subject_id text not null references gb_subjects(id),
+  to_subject_id text not null references gb_subjects(id),
+  capability_id text not null references gb_capabilities(resource_id),
   operations jsonb not null,
   scope jsonb,
   purpose text,
   expires_at timestamptz not null,
   revoked_at timestamptz
 );
-create table if not exists cup_receipts (
+create table if not exists gb_receipts (
   id uuid primary key,
   request_id uuid not null,
   status text not null,
-  actor_id text not null references cup_subjects(id),
+  actor_id text not null references gb_subjects(id),
   actor_type text not null,
   capability_id text not null,
   operation text,
@@ -127,33 +127,33 @@ create table if not exists cup_receipts (
   result_summary jsonb,
   created_at timestamptz not null
 );
-create index if not exists cup_receipts_actor_time on cup_receipts(actor_id, created_at desc);
-create index if not exists cup_policies_resource_priority on cup_policies(resource_id, priority desc) where active = true;
-create table if not exists cup_policy_revisions (
+create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
+create index if not exists gb_policies_resource_priority on gb_policies(resource_id, priority desc) where active = true;
+create table if not exists gb_policy_revisions (
   singleton boolean primary key default true check (singleton),
   version bigint not null default 0,
   updated_at timestamptz not null default now()
 );
-insert into cup_policy_revisions(singleton, version) values(true, 0) on conflict(singleton) do nothing;
-insert into cup_subjects (id, subject_type, authenticated, attributes) values ('anonymous', 'service', false, '{}'::jsonb) on conflict (id) do nothing;
+insert into gb_policy_revisions(singleton, version) values(true, 0) on conflict(singleton) do nothing;
+insert into gb_subjects (id, subject_type, authenticated, attributes) values ('anonymous', 'service', false, '{}'::jsonb) on conflict (id) do nothing;
 `;
 
 /** PostgreSQL read/write repository. Handler functions remain in application code. */
-export class PostgresPersistence implements CupPersistence {
+export class PostgresPersistence implements GrantboundPersistence {
   constructor(private readonly db: SqlClient) {}
 
   async policyVersion(): Promise<string> {
-    const result = await this.db.query<{ version: string }>('select version::text from cup_policy_revisions where singleton = true');
+    const result = await this.db.query<{ version: string }>('select version::text from gb_policy_revisions where singleton = true');
     return `policy-${result.rows[0]?.version ?? '0'}`;
   }
 
   async resources(): Promise<Resource[]> {
-    const result = await this.db.query<any>('select id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata from cup_resources where active = true order by id');
+    const result = await this.db.query<any>('select id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata from gb_resources where active = true order by id');
     return result.rows.map(row => ({ id: row.id, type: row.resource_type, version: row.version, sensitivity: row.sensitivity, schema: row.schema_json, owner: row.owner_subject_id ?? undefined, metadata: row.metadata }));
   }
 
   async policies(): Promise<Policy[]> {
-    const result = await this.db.query<any>('select policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at from cup_policies where active = true and (expires_at is null or expires_at > now()) order by priority desc');
+    const result = await this.db.query<any>('select policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at from gb_policies where active = true and (expires_at is null or expires_at > now()) order by priority desc');
     return result.rows.map(row => ({ id: row.policy_key, effect: row.effect, principal: row.principal, operation: row.operation, resource: { id: row.resource_id }, scope: row.scope ?? undefined, conditions: [], obligations: row.obligations ?? [], priority: row.priority, expiresAt: row.expires_at?.toISOString?.() ?? row.expires_at ?? undefined, validDuring: (row.valid_during_starts_at || row.valid_during_ends_at) ? { startsAt: row.valid_during_starts_at ? new Date(row.valid_during_starts_at).toISOString() : undefined, endsAt: row.valid_during_ends_at ? new Date(row.valid_during_ends_at).toISOString() : undefined } : undefined }));
   }
 
@@ -161,33 +161,33 @@ export class PostgresPersistence implements CupPersistence {
     const actor = subjectRowFromActor(receipt.actor);
     await inSqlTransaction(this.db, async () => {
       await this.db.query(
-        'insert into cup_subjects (id, subject_type, authenticated, attributes) values ($1,$2,$3,$4::jsonb) on conflict (id) do nothing',
+        'insert into gb_subjects (id, subject_type, authenticated, attributes) values ($1,$2,$3,$4::jsonb) on conflict (id) do nothing',
         [actor.id, actor.type, actor.authenticated, '{}'],
       );
       await this.db.query(
-        'insert into cup_receipts (id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10::jsonb,$11::jsonb,$12)',
+        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10::jsonb,$11::jsonb,$12)',
         [receipt.id, receipt.decision.requestId, receipt.status, receipt.actor.id, receipt.actor.type, receipt.capability, receipt.operation ?? null, JSON.stringify(receipt.resourceRefs ?? null), receipt.inputHash ?? null, JSON.stringify(receipt.decision), JSON.stringify(receipt.resultSummary ?? null), receipt.createdAt],
       );
     });
   }
 
   async receipts(query: { actorId?: string; capability?: string; status?: Receipt['status'] } = {}): Promise<Receipt[]> {
-    const result = await this.db.query<any>('select id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at from cup_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) order by created_at desc', [query.actorId ?? null, query.capability ?? null, query.status ?? null]);
+    const result = await this.db.query<any>('select id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at from gb_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) order by created_at desc', [query.actorId ?? null, query.capability ?? null, query.status ?? null]);
     return result.rows.map(row => ({ id: row.id, status: row.status, actor: { id: row.actor_id, type: row.actor_type }, capability: row.capability_id, operation: row.operation ?? undefined, resourceRefs: row.resource_refs ?? undefined, inputHash: row.input_hash ?? undefined, decision: row.decision, resultSummary: row.result_summary ?? undefined, createdAt: new Date(row.created_at).toISOString() }));
   }
 
-  async appendDelegation(grant: DelegationGrant): Promise<void> { await this.db.query('insert into cup_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8)', [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, grant.expiresAt]); }
-  async delegations(subjectId?: string): Promise<DelegationGrant[]> { const result = await this.db.query<any>('select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at from cup_delegation_grants where revoked_at is null and expires_at > now() and ($1::text is null or to_subject_id = $1)', [subjectId ?? null]); return result.rows.map(row => ({ id: row.id, from: { id: row.from_subject_id, type: 'user', authenticated: true, attributes: {} }, to: { id: row.to_subject_id, type: 'agent', authenticated: true, attributes: {} }, capability: row.capability_id, operations: row.operations, scope: row.scope ?? undefined, purpose: row.purpose ?? undefined, expiresAt: new Date(row.expires_at).toISOString() })); }
-  async revokeGrant(grantId: string): Promise<void> { await this.db.query('update cup_delegation_grants set revoked_at = now() where id = $1 and revoked_at is null', [grantId]); }
-  async savePreparedAction(action: { requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string }): Promise<void> { await this.db.query('insert into cup_prepared_actions (request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8) on conflict (request_id) do update set input_hash=$4,input_json=$5::jsonb,decision=$6::jsonb,policy_version=$7,expires_at=$8', [action.requestId, action.subjectId, action.capabilityId, action.inputHash, JSON.stringify(action.input), JSON.stringify(action.decision), action.policyVersion, action.expiresAt ?? null]); }
-  async preparedAction(requestId: string) { const result = await this.db.query<any>('select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from cup_prepared_actions where request_id = $1', [requestId]); const row = result.rows[0]; return row ? { requestId: row.request_id, subjectId: row.subject_id, capabilityId: row.capability_id, inputHash: row.input_hash, input: row.input_json, decision: row.decision, policyVersion: row.policy_version, expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : undefined, consumedAt: row.consumed_at ? new Date(row.consumed_at).toISOString() : undefined } : undefined; }
+  async appendDelegation(grant: DelegationGrant): Promise<void> { await this.db.query('insert into gb_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8)', [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, grant.expiresAt]); }
+  async delegations(subjectId?: string): Promise<DelegationGrant[]> { const result = await this.db.query<any>('select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at from gb_delegation_grants where revoked_at is null and expires_at > now() and ($1::text is null or to_subject_id = $1)', [subjectId ?? null]); return result.rows.map(row => ({ id: row.id, from: { id: row.from_subject_id, type: 'user', authenticated: true, attributes: {} }, to: { id: row.to_subject_id, type: 'agent', authenticated: true, attributes: {} }, capability: row.capability_id, operations: row.operations, scope: row.scope ?? undefined, purpose: row.purpose ?? undefined, expiresAt: new Date(row.expires_at).toISOString() })); }
+  async revokeGrant(grantId: string): Promise<void> { await this.db.query('update gb_delegation_grants set revoked_at = now() where id = $1 and revoked_at is null', [grantId]); }
+  async savePreparedAction(action: { requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string }): Promise<void> { await this.db.query('insert into gb_prepared_actions (request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8) on conflict (request_id) do update set input_hash=$4,input_json=$5::jsonb,decision=$6::jsonb,policy_version=$7,expires_at=$8', [action.requestId, action.subjectId, action.capabilityId, action.inputHash, JSON.stringify(action.input), JSON.stringify(action.decision), action.policyVersion, action.expiresAt ?? null]); }
+  async preparedAction(requestId: string) { const result = await this.db.query<any>('select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from gb_prepared_actions where request_id = $1', [requestId]); const row = result.rows[0]; return row ? { requestId: row.request_id, subjectId: row.subject_id, capabilityId: row.capability_id, inputHash: row.input_hash, input: row.input_json, decision: row.decision, policyVersion: row.policy_version, expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : undefined, consumedAt: row.consumed_at ? new Date(row.consumed_at).toISOString() : undefined } : undefined; }
 
   async scrubReceiptsForResource(resourceId: string): Promise<number> {
     const rows = await this.receipts();
     let count = 0;
     for (const receipt of rows) {
       if (!receiptReferencesResource(receipt, resourceId)) continue;
-      await this.db.query('update cup_receipts set result_summary = null, input_hash = null where id = $1', [receipt.id]);
+      await this.db.query('update gb_receipts set result_summary = null, input_hash = null where id = $1', [receipt.id]);
       count++;
     }
     return count;
@@ -199,19 +199,19 @@ export function subjectFromRow(row: { id: string; subject_type: Subject['type'];
 }
 
 /**
- * SQLite schema for CUP persistence. Mirrors CUP_POSTGRES_SCHEMA but uses SQLite
+ * SQLite schema for Grantbound persistence. Mirrors GRANTBOUND_POSTGRES_SCHEMA but uses SQLite
  * types: TEXT/INTEGER, JSON stored as TEXT, ISO-8601 timestamps as TEXT. Apply it
  * once at open (statements are `create ... if not exists`, so it is idempotent).
  */
-export const CUP_SQLITE_SCHEMA = /* sql */ `
-create table if not exists cup_subjects (
+export const GRANTBOUND_SQLITE_SCHEMA = /* sql */ `
+create table if not exists gb_subjects (
   id text primary key,
   subject_type text not null,
   authenticated integer not null default 1,
   attributes text not null default '{}',
   created_at text not null default (datetime('now'))
 );
-create table if not exists cup_resources (
+create table if not exists gb_resources (
   id text primary key,
   resource_type text not null,
   version text not null,
@@ -222,7 +222,7 @@ create table if not exists cup_resources (
   active integer not null default 1,
   updated_at text not null default (datetime('now'))
 );
-create table if not exists cup_capabilities (
+create table if not exists gb_capabilities (
   resource_id text primary key,
   operation text not null,
   input_schema text not null,
@@ -234,7 +234,7 @@ create table if not exists cup_capabilities (
   reversibility text not null,
   handler_key text not null
 );
-create table if not exists cup_policies (
+create table if not exists gb_policies (
   id text primary key,
   policy_key text not null unique,
   effect text not null,
@@ -251,7 +251,7 @@ create table if not exists cup_policies (
   active integer not null default 1,
   updated_at text not null default (datetime('now'))
 );
-create table if not exists cup_prepared_actions (
+create table if not exists gb_prepared_actions (
   request_id text primary key,
   subject_id text not null,
   capability_id text not null,
@@ -263,7 +263,7 @@ create table if not exists cup_prepared_actions (
   expires_at text,
   consumed_at text
 );
-create table if not exists cup_delegation_grants (
+create table if not exists gb_delegation_grants (
   id text primary key,
   from_subject_id text not null,
   to_subject_id text not null,
@@ -274,11 +274,11 @@ create table if not exists cup_delegation_grants (
   expires_at text not null,
   revoked_at text
 );
-create table if not exists cup_receipts (
+create table if not exists gb_receipts (
   id text primary key,
   request_id text not null,
   status text not null,
-  actor_id text not null references cup_subjects(id),
+  actor_id text not null references gb_subjects(id),
   actor_type text not null,
   capability_id text not null,
   operation text,
@@ -288,15 +288,15 @@ create table if not exists cup_receipts (
   result_summary text,
   created_at text not null
 );
-create index if not exists cup_receipts_actor_time on cup_receipts(actor_id, created_at desc);
-create index if not exists cup_policies_resource_priority on cup_policies(resource_id, priority desc);
-create table if not exists cup_policy_revisions (
+create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
+create index if not exists gb_policies_resource_priority on gb_policies(resource_id, priority desc);
+create table if not exists gb_policy_revisions (
   singleton integer primary key default 1 check (singleton = 1),
   version integer not null default 0,
   updated_at text not null default (datetime('now'))
 );
-insert or ignore into cup_policy_revisions(singleton, version) values(1, 0);
-insert or ignore into cup_subjects (id, subject_type, authenticated, attributes) values ('anonymous', 'service', 0, '{}');
+insert or ignore into gb_policy_revisions(singleton, version) values(1, 0);
+insert or ignore into gb_subjects (id, subject_type, authenticated, attributes) values ('anonymous', 'service', 0, '{}');
 `;
 
 function parseJson(text: unknown): unknown {
@@ -319,7 +319,7 @@ export interface NodeSqliteHandle {
 /**
  * Open a SQLite database via Node's built-in `node:sqlite` and adapt it to the
  * `SqlClient` interface (positional `?` parameters). Pass a file path for durable
- * storage (e.g. `.harness/cup.db`) or omit for an in-memory database.
+ * storage (e.g. `.harness/grantbound.db`) or omit for an in-memory database.
  */
 export function openNodeSqlite(location = ':memory:'): NodeSqliteHandle {
   const db = new DatabaseSync(location);
@@ -343,9 +343,9 @@ export function openNodeSqlite(location = ':memory:'): NodeSqliteHandle {
   return { client, exec: (sql: string) => db.exec(sql), close: () => db.close() };
 }
 
-/** 0.2.0 SQLite receipts table. Used to seed upgrade tests; hosts should call migrateSqliteCupSchema. */
-export const CUP_SQLITE_V0_2_RECEIPTS_SCHEMA = /* sql */ `
-create table if not exists cup_receipts (
+/** 0.2.0 SQLite receipts table. Used to seed upgrade tests; hosts should call migrateSqliteGrantboundSchema. */
+export const GRANTBOUND_SQLITE_V0_2_RECEIPTS_SCHEMA = /* sql */ `
+create table if not exists gb_receipts (
   id text primary key,
   request_id text not null,
   status text not null,
@@ -357,19 +357,19 @@ create table if not exists cup_receipts (
   result_summary text,
   created_at text not null
 );
-create index if not exists cup_receipts_actor_time on cup_receipts(actor_id, created_at desc);
+create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
 `;
 
 /**
- * Upgrade an existing 0.2.0 SQLite CUP database in place with no receipt loss.
+ * Upgrade an existing 0.2.0 SQLite Grantbound database in place with no receipt loss.
  * Idempotent. Runs in one transaction: adds operation/resource_refs, rebuilds the
  * receipts table when input_hash is NOT NULL, copies every row, then backfills
  * operation from the capability suffix.
  */
-export async function migrateSqliteCupSchema(handle: NodeSqliteHandle): Promise<void> {
-  const tables = await handle.client.query<{ name: string }>("select name from sqlite_master where type = 'table' and name = 'cup_receipts'");
+export async function migrateSqliteGrantboundSchema(handle: NodeSqliteHandle): Promise<void> {
+  const tables = await handle.client.query<{ name: string }>("select name from sqlite_master where type = 'table' and name = 'gb_receipts'");
   if (!tables.rows.length) return;
-  const info = await handle.client.query<{ name: string; notnull: number | bigint }>('pragma table_info(cup_receipts)');
+  const info = await handle.client.query<{ name: string; notnull: number | bigint }>('pragma table_info(gb_receipts)');
   const columns = new Map(info.rows.map(row => [row.name, row]));
   const hasOperation = columns.has('operation');
   const hasRefs = columns.has('resource_refs');
@@ -378,14 +378,14 @@ export async function migrateSqliteCupSchema(handle: NodeSqliteHandle): Promise<
   handle.exec('BEGIN');
   try {
     handle.exec(`
-      create table if not exists cup_subjects (
+      create table if not exists gb_subjects (
         id text primary key,
         subject_type text not null,
         authenticated integer not null default 1,
         attributes text not null default '{}',
         created_at text not null default (datetime('now'))
       );
-      insert or ignore into cup_subjects (id, subject_type, authenticated, attributes) values ('anonymous', 'service', 0, '{}');
+      insert or ignore into gb_subjects (id, subject_type, authenticated, attributes) values ('anonymous', 'service', 0, '{}');
     `);
     if (rebuild) {
       handle.exec(`
@@ -408,18 +408,18 @@ export async function migrateSqliteCupSchema(handle: NodeSqliteHandle): Promise<
           ${hasOperation ? 'operation' : 'null'},
           ${hasRefs ? 'resource_refs' : 'null'},
           input_hash, decision, result_summary, created_at
-        from cup_receipts;
-        drop table cup_receipts;
-        alter table cup_receipts__v3 rename to cup_receipts;
-        create index if not exists cup_receipts_actor_time on cup_receipts(actor_id, created_at desc);
+        from gb_receipts;
+        drop table gb_receipts;
+        alter table cup_receipts__v3 rename to gb_receipts;
+        create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
       `);
     } else {
-      if (!hasOperation) handle.exec('alter table cup_receipts add column operation text');
-      if (!hasRefs) handle.exec('alter table cup_receipts add column resource_refs text');
+      if (!hasOperation) handle.exec('alter table gb_receipts add column operation text');
+      if (!hasRefs) handle.exec('alter table gb_receipts add column resource_refs text');
     }
-    const rows = await handle.client.query<{ id: string; capability_id: string }>('select id, capability_id from cup_receipts where operation is null or operation = \'\'');
+    const rows = await handle.client.query<{ id: string; capability_id: string }>('select id, capability_id from gb_receipts where operation is null or operation = \'\'');
     for (const row of rows.rows) {
-      await handle.client.query('update cup_receipts set operation = ? where id = ?', [operationFromCapabilityId(row.capability_id), row.id]);
+      await handle.client.query('update gb_receipts set operation = ? where id = ?', [operationFromCapabilityId(row.capability_id), row.id]);
     }
     handle.exec('COMMIT');
   } catch (error) {
@@ -429,22 +429,22 @@ export async function migrateSqliteCupSchema(handle: NodeSqliteHandle): Promise<
 }
 
 /** SQLite read/write repository. Handler functions remain in application code. */
-export class SqliteCupPersistence implements CupPersistence {
+export class SqliteGrantboundPersistence implements GrantboundPersistence {
   constructor(private readonly db: SqlClient) {}
 
   async policyVersion(): Promise<string> {
-    const result = await this.db.query<{ version: number | bigint }>('select version from cup_policy_revisions where singleton = 1');
+    const result = await this.db.query<{ version: number | bigint }>('select version from gb_policy_revisions where singleton = 1');
     return `policy-${result.rows[0]?.version ?? 0}`;
   }
 
   async resources(): Promise<Resource[]> {
-    const result = await this.db.query<any>('select id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata from cup_resources where active = 1 order by id');
+    const result = await this.db.query<any>('select id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata from gb_resources where active = 1 order by id');
     return result.rows.map(row => ({ id: row.id, type: row.resource_type, version: row.version, sensitivity: row.sensitivity, schema: parseJson(row.schema_json) as Resource['schema'], owner: row.owner_subject_id ?? undefined, metadata: parseJson(row.metadata) as Resource['metadata'] }));
   }
 
   async saveResource(resource: Resource): Promise<void> {
     await this.db.query(
-      `insert into cup_resources (id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata, active, updated_at)
+      `insert into gb_resources (id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata, active, updated_at)
        values (?,?,?,?,?,?,?,1,datetime('now'))
        on conflict(id) do update set
          resource_type = excluded.resource_type,
@@ -461,7 +461,7 @@ export class SqliteCupPersistence implements CupPersistence {
 
   async policies(): Promise<Policy[]> {
     const now = new Date().toISOString();
-    const result = await this.db.query<any>('select policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at from cup_policies where active = 1 and (expires_at is null or expires_at > ?) order by priority desc', [now]);
+    const result = await this.db.query<any>('select policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at from gb_policies where active = 1 and (expires_at is null or expires_at > ?) order by priority desc', [now]);
     return result.rows.map(row => ({
       id: row.policy_key,
       effect: row.effect,
@@ -482,7 +482,7 @@ export class SqliteCupPersistence implements CupPersistence {
   async savePolicy(policy: Policy): Promise<void> {
     const serializableConditions = (policy.conditions ?? []).filter(c => typeof c !== 'function');
     await this.db.query(
-      `insert into cup_policies (id, policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at, active, updated_at)
+      `insert into gb_policies (id, policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at, active, updated_at)
        values (?,?,?,?,?,?,?,?,?,?,?,?,?,1,datetime('now'))
        on conflict(policy_key) do update set
          effect = excluded.effect,
@@ -514,23 +514,23 @@ export class SqliteCupPersistence implements CupPersistence {
         policy.validDuring?.endsAt ?? null,
       ],
     );
-    await this.db.query('update cup_policy_revisions set version = version + 1, updated_at = datetime(\'now\') where singleton = 1');
+    await this.db.query('update gb_policy_revisions set version = version + 1, updated_at = datetime(\'now\') where singleton = 1');
   }
 
   async deletePolicy(policyId: string): Promise<void> {
-    await this.db.query('update cup_policies set active = 0, updated_at = datetime(\'now\') where policy_key = ?', [policyId]);
-    await this.db.query('update cup_policy_revisions set version = version + 1, updated_at = datetime(\'now\') where singleton = 1');
+    await this.db.query('update gb_policies set active = 0, updated_at = datetime(\'now\') where policy_key = ?', [policyId]);
+    await this.db.query('update gb_policy_revisions set version = version + 1, updated_at = datetime(\'now\') where singleton = 1');
   }
 
   async appendReceipt(receipt: Receipt): Promise<void> {
     const actor = subjectRowFromActor(receipt.actor);
     await inSqlTransaction(this.db, async () => {
       await this.db.query(
-        'insert into cup_subjects (id, subject_type, authenticated, attributes) values (?,?,?,?) on conflict(id) do nothing',
+        'insert into gb_subjects (id, subject_type, authenticated, attributes) values (?,?,?,?) on conflict(id) do nothing',
         [actor.id, actor.type, actor.authenticated, '{}'],
       );
       await this.db.query(
-        'insert into cup_receipts (id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?)',
+        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?)',
         [receipt.id, receipt.decision.requestId, receipt.status, receipt.actor.id, receipt.actor.type, receipt.capability, receipt.operation ?? null, JSON.stringify(receipt.resourceRefs ?? null), receipt.inputHash ?? null, JSON.stringify(receipt.decision), JSON.stringify(receipt.resultSummary ?? null), receipt.createdAt],
       );
     });
@@ -543,7 +543,7 @@ export class SqliteCupPersistence implements CupPersistence {
     if (query.capability) { clauses.push('capability_id = ?'); params.push(query.capability); }
     if (query.status) { clauses.push('status = ?'); params.push(query.status); }
     const where = clauses.length ? `where ${clauses.join(' and ')}` : '';
-    const result = await this.db.query<any>(`select id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at from cup_receipts ${where} order by created_at desc`, params);
+    const result = await this.db.query<any>(`select id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at from gb_receipts ${where} order by created_at desc`, params);
     return result.rows.map(row => ({
       id: row.id,
       status: row.status,
@@ -560,7 +560,7 @@ export class SqliteCupPersistence implements CupPersistence {
 
   async appendDelegation(grant: DelegationGrant): Promise<void> {
     await this.db.query(
-      'insert into cup_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at) values (?,?,?,?,?,?,?,?)',
+      'insert into gb_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at) values (?,?,?,?,?,?,?,?)',
       [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, grant.expiresAt],
     );
   }
@@ -570,7 +570,7 @@ export class SqliteCupPersistence implements CupPersistence {
     const clauses = ['revoked_at is null', 'expires_at > ?'];
     const params: unknown[] = [now];
     if (subjectId) { clauses.push('to_subject_id = ?'); params.push(subjectId); }
-    const result = await this.db.query<any>(`select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at from cup_delegation_grants where ${clauses.join(' and ')}`, params);
+    const result = await this.db.query<any>(`select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at from gb_delegation_grants where ${clauses.join(' and ')}`, params);
     return result.rows.map(row => ({
       id: row.id,
       from: { id: row.from_subject_id, type: 'user', authenticated: true, attributes: {} },
@@ -584,24 +584,24 @@ export class SqliteCupPersistence implements CupPersistence {
   }
 
   async revokeGrant(grantId: string): Promise<void> {
-    await this.db.query('update cup_delegation_grants set revoked_at = ? where id = ? and revoked_at is null', [new Date().toISOString(), grantId]);
+    await this.db.query('update gb_delegation_grants set revoked_at = ? where id = ? and revoked_at is null', [new Date().toISOString(), grantId]);
   }
 
   async savePreparedAction(action: { requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string }): Promise<void> {
     await this.db.query(
-      'insert into cup_prepared_actions (request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at) values (?,?,?,?,?,?,?,?) on conflict(request_id) do update set input_hash=excluded.input_hash, input_json=excluded.input_json, decision=excluded.decision, policy_version=excluded.policy_version, expires_at=excluded.expires_at',
+      'insert into gb_prepared_actions (request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at) values (?,?,?,?,?,?,?,?) on conflict(request_id) do update set input_hash=excluded.input_hash, input_json=excluded.input_json, decision=excluded.decision, policy_version=excluded.policy_version, expires_at=excluded.expires_at',
       [action.requestId, action.subjectId, action.capabilityId, action.inputHash, JSON.stringify(action.input), JSON.stringify(action.decision), action.policyVersion, action.expiresAt ?? null],
     );
   }
 
   async preparedAction(requestId: string) {
-    const result = await this.db.query<any>('select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from cup_prepared_actions where request_id = ?', [requestId]);
+    const result = await this.db.query<any>('select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from gb_prepared_actions where request_id = ?', [requestId]);
     const row = result.rows[0];
     return row ? { requestId: row.request_id, subjectId: row.subject_id, capabilityId: row.capability_id, inputHash: row.input_hash, input: parseJson(row.input_json), decision: parseJson(row.decision), policyVersion: row.policy_version, expiresAt: row.expires_at ?? undefined, consumedAt: row.consumed_at ?? undefined } : undefined;
   }
 
   async consumePreparedAction(requestId: string): Promise<void> {
-    await this.db.query('update cup_prepared_actions set consumed_at = ? where request_id = ? and consumed_at is null', [new Date().toISOString(), requestId]);
+    await this.db.query('update gb_prepared_actions set consumed_at = ? where request_id = ? and consumed_at is null', [new Date().toISOString(), requestId]);
   }
 
   async scrubReceiptsForResource(resourceId: string): Promise<number> {
@@ -609,7 +609,7 @@ export class SqliteCupPersistence implements CupPersistence {
     let count = 0;
     for (const receipt of rows) {
       if (!receiptReferencesResource(receipt, resourceId)) continue;
-      await this.db.query('update cup_receipts set result_summary = null, input_hash = null where id = ?', [receipt.id]);
+      await this.db.query('update gb_receipts set result_summary = null, input_hash = null where id = ?', [receipt.id]);
       count++;
     }
     return count;

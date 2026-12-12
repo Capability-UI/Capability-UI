@@ -1,4 +1,4 @@
-import { defineCapability, denyByDefault, redact, subject, type Resource } from '@capability-ui/core';
+import { defineCapability, denyByDefault, redact, subject, type Resource } from '@grantbound/core';
 import { allowDataRead, allowExecute } from '../../shared/policy.ts';
 import { seedAccessModel } from '../../shared/access-model.ts';
 import { ExampleSqlite, sqliteFile } from '../../shared/sqlite.ts';
@@ -47,7 +47,7 @@ INSERT INTO notes VALUES
 `;
 
 export async function createCrmWorkspace(options: { databaseFile?: string } = {}): Promise<ExampleApp> {
-  const cup = denyByDefault();
+  const grantbound = denyByDefault();
   const maya = subject('user:maya', { role: 'owner', workspaceId: 'acme' });
   const bob = subject('user:bob', { role: 'member', workspaceId: 'acme' });
   const database = await new ExampleSqlite(SCHEMA, options.databaseFile).init();
@@ -70,20 +70,20 @@ export async function createCrmWorkspace(options: { databaseFile?: string } = {}
     schema: { type: 'array', items: { type: 'object' } },
     read: async () => database.all(`SELECT id, contact_id AS contactId, body, author, created_at AS createdAt FROM notes ORDER BY created_at DESC`),
   };
-  cup.register(contactResource);
-  cup.register(noteResource);
-  allowDataRead(cup, { id: 'maya-contacts', principal: { id: maya.id }, resourceId: contactResource.id, priority: 20 });
-  allowDataRead(cup, { id: 'maya-notes', principal: { id: maya.id }, resourceId: noteResource.id, priority: 20 });
-  allowDataRead(cup, {
+  grantbound.register(contactResource);
+  grantbound.register(noteResource);
+  allowDataRead(grantbound, { id: 'maya-contacts', principal: { id: maya.id }, resourceId: contactResource.id, priority: 20 });
+  allowDataRead(grantbound, { id: 'maya-notes', principal: { id: maya.id }, resourceId: noteResource.id, priority: 20 });
+  allowDataRead(grantbound, {
     id: 'bob-contacts',
     principal: { id: bob.id },
     resourceId: contactResource.id,
     priority: 10,
     obligations: [redact(['phone', 'personalEmail', 'amount'])],
   });
-  allowDataRead(cup, { id: 'bob-notes', principal: { id: bob.id }, resourceId: noteResource.id, priority: 10 });
+  allowDataRead(grantbound, { id: 'bob-notes', principal: { id: bob.id }, resourceId: noteResource.id, priority: 10 });
 
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'crm.addNote',
     operation: 'create',
     version: '1.0',
@@ -107,11 +107,11 @@ export async function createCrmWorkspace(options: { databaseFile?: string } = {}
         `INSERT INTO notes (id, contact_id, body, author, created_at) VALUES (?, ?, ?, ?, ?)`,
         [id, value.contactId, value.body, 'workspace', new Date().toISOString()],
       );
-      cup.publish({ resource: { id: noteResource.id }, type: 'updated' });
+      grantbound.publish({ resource: { id: noteResource.id }, type: 'updated' });
       return { id };
     },
   }));
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'mail.send',
     operation: 'execute',
     version: '1.0',
@@ -144,12 +144,12 @@ export async function createCrmWorkspace(options: { databaseFile?: string } = {}
       return { delivered: true, to: value.to };
     },
   }));
-  allowExecute(cup, { id: 'maya-note', principal: { id: maya.id }, resourceId: 'crm.addNote', operation: 'create', priority: 20 });
-  allowExecute(cup, { id: 'bob-note', principal: { id: bob.id }, resourceId: 'crm.addNote', operation: 'create', priority: 10 });
-  allowExecute(cup, { id: 'maya-mail', principal: { id: maya.id }, resourceId: 'mail.send', priority: 20 });
+  allowExecute(grantbound, { id: 'maya-note', principal: { id: maya.id }, resourceId: 'crm.addNote', operation: 'create', priority: 20 });
+  allowExecute(grantbound, { id: 'bob-note', principal: { id: bob.id }, resourceId: 'crm.addNote', operation: 'create', priority: 10 });
+  allowExecute(grantbound, { id: 'maya-mail', principal: { id: maya.id }, resourceId: 'mail.send', priority: 20 });
 
   const catalog = {
-    summary: 'Contacts are the account record. Notes and mail hang off a contact. Policies bind people to CUP resources, which project onto these tables. Field redaction applies when a principal reads crm.contacts.',
+    summary: 'Contacts are the account record. Notes and mail hang off a contact. Policies bind people to Grantbound resources, which project onto these tables. Field redaction applies when a principal reads crm.contacts.',
     resources: [
       { id: 'crm.contacts', table: 'contacts', kind: 'data' as const, description: 'Account records. One row is one company/person in the book.' },
       { id: 'crm.notes', table: 'notes', kind: 'data' as const, description: 'Internal activity on a contact.' },
@@ -177,7 +177,7 @@ export async function createCrmWorkspace(options: { databaseFile?: string } = {}
     product: 'Meridian',
     title: 'Meridian',
     subtitle: 'Pipeline for Analytical Engines, Compiler Lab, and the rest of the book.',
-    cup,
+    grantbound,
     database,
     defaultSubjectId: maya.id,
     catalog,

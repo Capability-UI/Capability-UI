@@ -1,7 +1,7 @@
 ---
 id: agent-neutrality
 title: Agent neutrality
-description: Register and govern agents from any external framework without putting an agent framework in CUP.
+description: Register and govern agents from any external framework without putting an agent framework in Grantbound.
 ---
 
 import Tabs from '@theme/Tabs';
@@ -9,16 +9,16 @@ import TabItem from '@theme/TabItem';
 
 # Agent neutrality
 
-CUP describes how an existing assistant may be found, called, and granted access to other resources. It does not define how that assistant plans, remembers, retries, selects a model, schedules work, or manages a conversation.
+Grantbound describes how an existing assistant may be found, called, and granted access to other resources. It does not define how that assistant plans, remembers, retries, selects a model, schedules work, or manages a conversation.
 
 ## Register an external assistant as a resource
 
 The following resource describes an assistant hosted by an external runtime. The `read` function is intentionally absent because reading the agent resource is separate from invoking it.
 
 ```ts
-import { CapabilityUI, subject, type Resource } from '@capability-ui/core';
+import { Grantbound, subject, type Resource } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const owner = subject('user:john', { role: 'owner', workspace: 'acme' });
 
 const contractReviewAssistant: Resource = {
@@ -44,8 +44,8 @@ const contractReviewAssistant: Resource = {
   },
 };
 
-cup.register(contractReviewAssistant);
-cup.policy.allow({
+grantbound.register(contractReviewAssistant);
+grantbound.policy.allow({
   id: 'owner-discover-contract-review',
   principal: { id: owner.id },
   operation: ['discover', 'inspect'],
@@ -58,17 +58,17 @@ The metadata helps a client decide whether to offer the assistant. It does not g
 
 ## Represent invocation as a capability
 
-The host runtime owns the actual call. CUP owns the input contract and the permission check around it.
+The host runtime owns the actual call. Grantbound owns the input contract and the permission check around it.
 
 ```ts
 import {
-  CapabilityUI,
+  Grantbound,
   defineCapability,
   subject,
   type ExecutionContext,
-} from '@capability-ui/core';
+} from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const owner = subject('user:john', { role: 'owner', workspace: 'acme' });
 
 // This function belongs to the host's chosen assistant runtime.
@@ -97,8 +97,8 @@ const runContractReview = defineCapability({
   handler: invokeExternalRuntime,
 });
 
-cup.register(runContractReview);
-cup.policy.allow({
+grantbound.register(runContractReview);
+grantbound.policy.allow({
   id: 'owner-run-contract-review',
   principal: { id: owner.id },
   operation: 'execute',
@@ -109,10 +109,10 @@ cup.policy.allow({
 ```
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-await cup.execute({
+await grantbound.execute({
   subject: owner,
   capability: 'assistant.contract-review.run',
   input: { contractId: 'c-1', question: 'renewal risk' },
@@ -146,7 +146,7 @@ await cup.execute({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:john \
+grantbound --host ./dist/setup.js --subject user:john \
   --purpose contract-review \
   tools call assistant.contract-review.run \
   --args '{"contractId":"c-1","question":"renewal risk"}' \
@@ -156,7 +156,7 @@ cup --host ./dist/setup.js --subject user:john \
 </TabItem>
 </Tabs>
 
-CUP still does not run the assistant. It checks whether the caller may start this task and records the call. The external runtime remains responsible for planning and task lifecycle.
+Grantbound still does not run the assistant. It checks whether the caller may start this task and records the call. The external runtime remains responsible for planning and task lifecycle.
 
 ## Agent-to-resource access
 
@@ -164,10 +164,10 @@ When the external assistant requests contract data, use `subject('agent:...')` i
 
 ## Framework adapters
 
-An adapter for LangGraph, AutoGen, CrewAI, OpenAI Agents SDK, or a custom loop should translate runtime events into CUP calls. It should not copy policy logic into prompts. A useful adapter has three responsibilities:
+An adapter for LangGraph, AutoGen, CrewAI, OpenAI Agents SDK, or a custom loop should translate runtime events into Grantbound calls. It should not copy policy logic into prompts. A useful adapter has three responsibilities:
 
 1. Convert the runtime’s identity and task context into a `Subject` and `RequestContext`.
 2. Convert a tool or data request into `read()`, `prepare()`, or `execute()`.
-3. Return CUP results, denials, obligations, and receipts to the runtime.
+3. Return Grantbound results, denials, obligations, and receipts to the runtime.
 
 Everything else belongs to the external runtime.

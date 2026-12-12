@@ -1,6 +1,6 @@
 ---
 id: installation
-title: Install CUP
+title: Install Grantbound
 sidebar_label: Installation
 description: Install the TypeScript package and verify the toolchain.
 ---
@@ -8,20 +8,20 @@ description: Install the TypeScript package and verify the toolchain.
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-# Install CUP
+# Install Grantbound
 
-CUP is distributed as a TypeScript package with no runtime dependency on a UI library, database, MCP SDK, or agent framework.
+Grantbound is distributed as a TypeScript package with no runtime dependency on a UI library, database, MCP SDK, or agent framework.
 
-Until public npm is available, install from GitHub Packages (`@capability-ui` scope, org `Capability-UI`) using a PAT with `read:packages`. Do not commit the token.
+Until public npm is available, install from GitHub Packages (`@grantbound` scope, org `Capability-UI`) using a PAT with `read:packages`. Do not commit the token.
 
 ```ini
 # .npmrc
-@capability-ui:registry=https://npm.pkg.github.com
+@grantbound:registry=https://npm.pkg.github.com
 //npm.pkg.github.com/:_authToken=TOKEN
 ```
 
 ```bash
-npm i @capability-ui/core@0.3.0
+npm i @grantbound/core@0.3.0
 ```
 
 ## Requirements
@@ -42,26 +42,26 @@ For a project that compiles ESM TypeScript:
     "test": "node --test"
   },
   "dependencies": {
-    "@capability-ui/core": "^0.3.0"
+    "@grantbound/core": "^0.3.0"
   }
 }
 ```
 
 ## First verification
 
-Host setup (CUP tab) registers policy. After that, discovery is the same request over MCP or the CLI.
+Host setup (Grantbound tab) registers policy. After that, discovery is the same request over MCP or the CLI.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-// first-cup.ts
-import { CapabilityUI, subject } from '@capability-ui/core';
+// first-grantbound.ts
+import { Grantbound, subject } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const user = subject('user:john', { role: 'owner' });
 
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'john-can-discover',
   principal: { id: user.id },
   operation: 'discover',
@@ -69,7 +69,7 @@ cup.policy.allow({
   priority: 10,
 });
 
-const decision = await cup.authorize({
+const decision = await grantbound.authorize({
   subject: user,
   operation: 'discover',
   resource: { id: 'workspace.project' },
@@ -99,18 +99,18 @@ console.log(decision.effect, decision.reasonCode);
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/first-cup.js --subject user:john \
+grantbound --host ./dist/first-grantbound.js --subject user:john \
   --purpose open-dashboard resources list
 ```
 
 </TabItem>
 </Tabs>
 
-`resources/list` is CUP `discover`. A missing allow still returns an empty list rather than leaking the resource id.
+`resources/list` is Grantbound `discover`. A missing allow still returns an empty list rather than leaking the resource id.
 
 ## Host responsibilities
 
-CUP needs a verified subject, resources, policy inputs, and handlers. The host supplies these pieces:
+Grantbound needs a verified subject, resources, policy inputs, and handlers. The host supplies these pieces:
 
 - Authentication turns a verified session into a `Subject`.
 - Resource adapters read from your database or service.

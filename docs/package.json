@@ -1,8 +1,8 @@
 {
-  "name": "@capability-ui/docs",
+  "name": "@grantbound/docs",
   "private": true,
   "version": "0.1.0",
-  "description": "Developer documentation for the Capability UI Protocol",
+  "description": "Developer documentation for the Grantbound",
   "scripts": {
     "start": "docusaurus start",
     "build": "docusaurus build",

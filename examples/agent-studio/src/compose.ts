@@ -1,4 +1,4 @@
-import type { AuthorizedView } from '@capability-ui/core';
+import type { AuthorizedView } from '@grantbound/core';
 import type { ComposeUiInput, ComposeUiResult, SurfaceFilter, SurfaceKind, UiSurface } from '../../shared/types.ts';
 
 export const KEEL_UI_SUGGESTIONS = [
@@ -196,7 +196,7 @@ function compact(view: AuthorizedView, items: Array<UiSurface | undefined>): UiS
 }
 
 export function parseCupUiBlock(text: string): { op: 'upsert' | 'replace' | 'clear'; surfaces: UiSurface[] } | undefined {
-  const match = text.match(/```cup-ui\s*([\s\S]*?)```/i);
+  const match = text.match(/```grantbound-ui\s*([\s\S]*?)```/i);
   if (!match) return undefined;
   try {
     const parsed = JSON.parse(match[1] ?? '') as { op?: string; surfaces?: UiSurface[] };
@@ -208,7 +208,7 @@ export function parseCupUiBlock(text: string): { op: 'upsert' | 'replace' | 'cle
 }
 
 export function stripCupUiBlock(text: string): string {
-  return text.replace(/```cup-ui\s*[\s\S]*?```/gi, '').trim();
+  return text.replace(/```grantbound-ui\s*[\s\S]*?```/gi, '').trim();
 }
 
 function applyCupUiOp(
@@ -328,7 +328,7 @@ function dashboard(view: AuthorizedView): UiSurface[] {
 
 function describe(surfaces: UiSurface[]): string {
   if (!surfaces.length) {
-    return 'The floor is empty. Ask for a table, form, cards, or a full dashboard. CUP still decides what each shift is allowed to see and run.';
+    return 'The floor is empty. Ask for a table, form, cards, or a full dashboard. Grantbound still decides what each shift is allowed to see and run.';
   }
   const names = surfaces.map(item => item.title).join(', ');
   return `On the floor now: ${names}. Ask to add another component, swap the layout, or clear the canvas.`;

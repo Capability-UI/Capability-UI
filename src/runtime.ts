@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { CupPersistence } from './persistence.js';
+import type { GrantboundPersistence } from './persistence.js';
 
 export const OPERATIONS = ['discover', 'inspect', 'read', 'create', 'update', 'delete', 'move', 'execute', 'share', 'delegate'] as const;
 export type Operation = (typeof OPERATIONS)[number];
@@ -444,13 +444,13 @@ export class PolicyStore {
 const defaultApproverPolicy: ApproverPolicy = ({ subject, approver }) =>
   approver.authenticated && (approver.id === subject.id || (subject.type === 'agent' && approver.type === 'user'));
 
-export class CapabilityUI {
+export class Grantbound {
   readonly policy = new PolicyStore(); readonly receipts: ReceiptSink;
   private readonly clock: Clock; private readonly nonce: NonceProvider;
   private readonly confirmationKey?: string;
   private readonly writeDeniedReceipts: WriteDeniedReceipts;
   private readonly summarizeResult: (context: ResultSummaryContext) => unknown | undefined;
-  private readonly persistence?: CupPersistence;
+  private readonly persistence?: GrantboundPersistence;
   private readonly approverPolicy: ApproverPolicy;
   private readonly strictDelegation: boolean;
   private readonly resources = new Map<string, Resource>(); private readonly capabilities = new Map<string, Capability>();
@@ -462,7 +462,7 @@ export class CapabilityUI {
   private readonly rateLimitWindows = new Map<string, number[]>();
   private readonly budgetSpent = new Map<string, number>();
 
-  constructor(options: ReceiptSink | CapabilityUIOptions = {}) {
+  constructor(options: ReceiptSink | GrantboundOptions = {}) {
     if ('append' in options) {
       this.receipts = options;
       this.clock = () => new Date();
@@ -497,7 +497,7 @@ export class CapabilityUI {
     return () => { this.viewListeners.delete(callback); };
   }
 
-  /** Hydrate persisted resources, policies, and active delegations from CupPersistence into memory. */
+  /** Hydrate persisted resources, policies, and active delegations from GrantboundPersistence into memory. */
   async hydrate(): Promise<void> {
     if (!this.persistence) return;
     const [resources, policies, delegations] = await Promise.all([
@@ -553,7 +553,7 @@ export class CapabilityUI {
   }
   registerAdapter(adapter: ResourceAdapter | ExecutionAdapter): void {
     const id = 'resourceId' in adapter ? adapter.resourceId : adapter.capabilityId;
-    const resource = this.resources.get(id); if (!resource) throw new Error('CUP_RESOURCE_NOT_FOUND');
+    const resource = this.resources.get(id); if (!resource) throw new Error('GB_RESOURCE_NOT_FOUND');
     if ('read' in adapter) resource.read = adapter.read.bind(adapter);
     else if ('invoke' in adapter && resource.type === 'capability' && 'handler' in resource) resource.handler = adapter.invoke.bind(adapter);
   }
@@ -658,7 +658,7 @@ export class CapabilityUI {
   }
 
   async read(request: { subject: Subject; resource: string; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; purpose?: string; delegation?: DelegationGrant; context: RequestContext }): Promise<{ items: unknown[]; receiptId: string; taintTags: string[] }> {
-    const resource = this.resources.get(request.resource); if (!resource?.read) throw new Error('CUP_RESOURCE_NOT_READABLE');
+    const resource = this.resources.get(request.resource); if (!resource?.read) throw new Error('GB_RESOURCE_NOT_READABLE');
     let decision = await this.authorize({ subject: request.subject, operation: 'read', resource, scope: request.scope, purpose: request.purpose, context: request.context });
     let usedGrant: DelegationGrant | undefined;
     if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW') {
@@ -676,7 +676,7 @@ export class CapabilityUI {
     }
     if (decision.effect !== 'allow') {
       await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: request.context.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], taint: request.context.taint, decision });
-      throw new Error(`CUP_NOT_AUTHORIZED:${decision.reasonCode}`);
+      throw new Error(`GB_NOT_AUTHORIZED:${decision.reasonCode}`);
     }
     const raw = await resource.read({ subject: request.subject, query: request.query, fields: request.fields, scope: request.scope, context: request.context });
     const fields = decision.obligations.filter(o => o.type === 'redact').flatMap(o => o.fields); const items = raw.map(item => redactValue(item, fields));
@@ -697,15 +697,15 @@ export class CapabilityUI {
   }
 
   async prepare(request: { subject: Subject; capability: string; input: unknown; scope?: Scope; purpose?: string; context: RequestContext }): Promise<{ request: ExecutionRequest; inputHash: string; preview: { capability: string; input: unknown; sideEffects: string[]; risk: Risk; uiHints?: UiHints }; obligations: Obligation[] }> {
-    const capability = this.capabilities.get(request.capability); if (!capability) throw new Error('CUP_CAPABILITY_NOT_FOUND');
-    const errors = validateSchema(request.input, capability.inputSchema); if (errors.length) throw new Error(`CUP_INVALID_INPUT:${errors.join(';')}`);
+    const capability = this.capabilities.get(request.capability); if (!capability) throw new Error('GB_CAPABILITY_NOT_FOUND');
+    const errors = validateSchema(request.input, capability.inputSchema); if (errors.length) throw new Error(`GB_INVALID_INPUT:${errors.join(';')}`);
     const operation = capability.operation;
     let decision = await this.authorize({ ...request, operation, resource: capability, proposedInput: request.input });
     if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW') {
       const grant = this.activeDelegationsFor(request.subject.id, capability.id, operation, request.purpose, request.scope)[0];
       if (grant) decision = { ...decision, effect: 'allow', reasonCode: 'DELEGATED_ALLOW', matchedPolicies: [`delegation:${grant.id}`] };
     }
-    if (decision.effect !== 'allow') throw new Error(`CUP_NOT_AUTHORIZED:${decision.reasonCode}`);
+    if (decision.effect !== 'allow') throw new Error(`GB_NOT_AUTHORIZED:${decision.reasonCode}`);
     const inputHash = canonicalConfirmationHash({ capability: capability.id, operation, input: request.input, policyVersion: decision.policyVersion }, this.confirmationKey);
     this.prepared.set(decision.requestId, decision);
     if (this.persistence) {
@@ -833,7 +833,7 @@ export class CapabilityUI {
 
   async delegate(request: { from: Subject; to: Subject; capability: string; operations: Operation[]; scope?: Scope; purpose?: string; expiresInMs: number; parentGrantId?: string; maxDepth?: number; enforceAttenuation?: boolean }): Promise<DelegationGrant> {
     const resource = this.resources.get(request.capability);
-    if (!resource && !request.capability.includes('*')) throw new Error('CUP_RESOURCE_NOT_FOUND');
+    if (!resource && !request.capability.includes('*')) throw new Error('GB_RESOURCE_NOT_FOUND');
     const targetRef: ResourceRef = resource ?? { id: request.capability };
     const expiresAt = new Date(this.clock().getTime() + request.expiresInMs);
     const requestedMaxDepth = request.maxDepth ?? 0;
@@ -841,28 +841,28 @@ export class CapabilityUI {
     if (request.parentGrantId) {
       const parent = this.delegations.get(request.parentGrantId);
       if (!parent || parent.to.id !== request.from.id || new Date(parent.expiresAt) <= this.clock()) {
-        throw new Error('CUP_NOT_AUTHORIZED:INVALID_PARENT_GRANT');
+        throw new Error('GB_NOT_AUTHORIZED:INVALID_PARENT_GRANT');
       }
       const parentDepth = parent.maxDepth ?? 0;
       if (parentDepth <= 0 || requestedMaxDepth >= parentDepth) {
-        throw new Error('CUP_NOT_AUTHORIZED:DELEGATION_DEPTH_EXCEEDED');
+        throw new Error('GB_NOT_AUTHORIZED:DELEGATION_DEPTH_EXCEEDED');
       }
       if (!matchesResourcePattern(parent.capability, request.capability)) {
-        throw new Error('CUP_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
+        throw new Error('GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
       }
       if (!request.operations.every(op => parent.operations.includes(op))) {
-        throw new Error('CUP_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
+        throw new Error('GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
       }
       if (expiresAt.getTime() > new Date(parent.expiresAt).getTime()) {
-        throw new Error('CUP_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
+        throw new Error('GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
       }
     } else {
       const d = await this.authorize({ subject: request.from, operation: 'delegate', resource: targetRef, purpose: request.purpose, scope: request.scope, context: { purpose: request.purpose } });
-      if (d.effect !== 'allow') throw new Error(`CUP_NOT_AUTHORIZED:${d.reasonCode}`);
+      if (d.effect !== 'allow') throw new Error(`GB_NOT_AUTHORIZED:${d.reasonCode}`);
       if (this.strictDelegation || request.enforceAttenuation) {
         for (const op of request.operations) {
           const check = await this.authorize({ subject: request.from, operation: op, resource: targetRef, purpose: request.purpose, scope: request.scope, context: { purpose: request.purpose } });
-          if (check.effect !== 'allow') throw new Error(`CUP_NOT_AUTHORIZED:ATTENUATION_VIOLATION:${op}`);
+          if (check.effect !== 'allow') throw new Error(`GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION:${op}`);
         }
       }
     }
@@ -917,9 +917,9 @@ export class CapabilityUI {
   }
 
   async subscribe(request: { subject: Subject; resource: string; events: string[]; context: RequestContext }): Promise<Subscription> {
-    const resource = this.resources.get(request.resource); if (!resource) throw new Error('CUP_RESOURCE_NOT_FOUND');
+    const resource = this.resources.get(request.resource); if (!resource) throw new Error('GB_RESOURCE_NOT_FOUND');
     const decision = await this.authorize({ subject: request.subject, operation: 'read', resource, context: request.context });
-    if (decision.effect !== 'allow') throw new Error(`CUP_NOT_AUTHORIZED:${decision.reasonCode}`);
+    if (decision.effect !== 'allow') throw new Error(`GB_NOT_AUTHORIZED:${decision.reasonCode}`);
     const set = this.listeners.get(request.resource) ?? new Set<(event: ResourceEvent) => void>(); this.listeners.set(request.resource, set);
     const callbacks = new Set<(event: ResourceEvent) => void>();
     return {
@@ -944,7 +944,7 @@ export class CapabilityUI {
     if (this.shouldWriteDenied({ operation: receipt.operation ?? 'execute', capability: receipt.capability, actor: receipt.actor, reasonCode: receipt.decision.reasonCode, subject: undefined })) {
       try { await this.receipts.append(receipt); }
       catch (error) {
-        console.error('CUP denied-receipt write failed', error);
+        console.error('Grantbound denied-receipt write failed', error);
       }
     }
     return receipt;
@@ -962,13 +962,13 @@ export interface IdentityAdapter { resolve(request: unknown): Promise<Subject> |
 export interface PolicyAdapter { authorize(request: AuthorizationRequest): Promise<Decision> | Decision; policyVersion(): string; }
 export interface CapabilityAdapter { capabilityId: string; invoke(input: unknown, context: ExecutionContext): Promise<unknown>; }
 export interface RendererAdapter<T> { render(view: AuthorizedView, target: T): unknown; }
-export interface CapabilityUIOptions {
+export interface GrantboundOptions {
   registry?: Array<Resource | Capability>;
   receipts?: ReceiptSink;
-  persistence?: CupPersistence;
+  persistence?: GrantboundPersistence;
   clock?: Clock;
   nonce?: NonceProvider;
-  /** HMAC key for confirmation hashes. When omitted, CUP falls back to plain SHA-256 (brute-forceable for short inputs). */
+  /** HMAC key for confirmation hashes. When omitted, Grantbound falls back to plain SHA-256 (brute-forceable for short inputs). */
   confirmationKey?: string;
   /** When false or when the function returns false, denied receipts are not persisted. Default true. */
   writeDeniedReceipts?: WriteDeniedReceipts;
@@ -979,9 +979,9 @@ export interface CapabilityUIOptions {
   /** When true, delegate() requires `from` to hold every delegated operation, not just `delegate`. */
   strictDelegation?: boolean;
 }
-export function createCapabilityUI(options: CapabilityUIOptions = {}): CapabilityUI { const cup = new CapabilityUI(options); for (const item of options.registry ?? []) cup.register(item); return cup; }
-/** Convenience: creates a CapabilityUI and documents that the policy starts closed. Use this at the top of host setup to make the deny-by-default guarantee explicit. */
-export function denyByDefault(options: CapabilityUIOptions = {}): CapabilityUI { return createCapabilityUI(options); }
+export function createGrantbound(options: GrantboundOptions = {}): Grantbound { const grantbound = new Grantbound(options); for (const item of options.registry ?? []) grantbound.register(item); return grantbound; }
+/** Convenience: creates a Grantbound and documents that the policy starts closed. Use this at the top of host setup to make the deny-by-default guarantee explicit. */
+export function denyByDefault(options: GrantboundOptions = {}): Grantbound { return createGrantbound(options); }
 export function verifyActionToken(view: AuthorizedView, token: string): AuthorizedCapability | undefined { return view.capabilities.find(capability => capability.actionToken === token); }
 export function canonicalInputHash(input: unknown, confirmationKey?: string): string { return hash(input, confirmationKey); }
 export function canonicalConfirmationHash(binding: { capability: string; operation: Operation; input: unknown; policyVersion?: string }, confirmationKey?: string): string {
@@ -1045,33 +1045,33 @@ export interface MCPRequest { jsonrpc: '2.0'; id?: string | number; method: stri
 export interface MCPResponse { jsonrpc: '2.0'; id?: string | number; result?: unknown; error?: { code: number; message: string }; }
 export interface MCPPrompt { name: string; description?: string; arguments?: Array<{ name: string; required?: boolean }>; get: (args: Record<string, unknown>, subject: Subject) => Promise<unknown> | unknown; }
 export interface MCPSession { id: string; subject: Subject; purpose?: string; transport: 'stdio' | 'streamable_http'; policyVersion: string; createdAt: string; expiresAt: string; }
-export function createMCPServer(options: { cup: CapabilityUI; name: string; authenticate?: (request: MCPRequest) => Promise<Subject> | Subject; prompts?: MCPPrompt[] }) {
-  const { cup } = options;
+export function createMCPServer(options: { grantbound: Grantbound; name: string; authenticate?: (request: MCPRequest) => Promise<Subject> | Subject; prompts?: MCPPrompt[] }) {
+  const { grantbound } = options;
   return { async handle(request: MCPRequest): Promise<MCPResponse> {
     try {
       const params = request.params ?? {}; const subjectValue = options.authenticate ? await options.authenticate(request) : subject('service:mcp'); const context = (params.context as RequestContext | undefined) ?? {};
-      const session: MCPSession = { id: randomUUID(), subject: subjectValue, purpose: context.purpose, transport: context.channel === 'stdio' ? 'stdio' : 'streamable_http', policyVersion: cup.policy.version(), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() };
-      if (request.method === 'initialize') return { jsonrpc: '2.0', id: request.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: options.name, version: '0.3.0' }, capabilities: { resources: { subscribe: true }, tools: {}, prompts: { listChanged: false } }, _cup: { session, operations: OPERATIONS } } };
-      if (request.method === 'resources/list') return { jsonrpc: '2.0', id: request.id, result: { resources: await cup.discover({ subject: subjectValue, purpose: context.purpose, context }) } };
-      if (request.method === 'resources/read') { const uri = String(params.uri ?? ''); const id = uri.replace(/^cup:\/\//, ''); return { jsonrpc: '2.0', id: request.id, result: await cup.read({ subject: subjectValue, resource: id, purpose: context.purpose, context }) }; }
+      const session: MCPSession = { id: randomUUID(), subject: subjectValue, purpose: context.purpose, transport: context.channel === 'stdio' ? 'stdio' : 'streamable_http', policyVersion: grantbound.policy.version(), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() };
+      if (request.method === 'initialize') return { jsonrpc: '2.0', id: request.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: options.name, version: '0.3.0' }, capabilities: { resources: { subscribe: true }, tools: {}, prompts: { listChanged: false } }, _grantbound: { session, operations: OPERATIONS } } };
+      if (request.method === 'resources/list') return { jsonrpc: '2.0', id: request.id, result: { resources: await grantbound.discover({ subject: subjectValue, purpose: context.purpose, context }) } };
+      if (request.method === 'resources/read') { const uri = String(params.uri ?? ''); const id = uri.replace(/^grantbound:\/\//, ''); return { jsonrpc: '2.0', id: request.id, result: await grantbound.read({ subject: subjectValue, resource: id, purpose: context.purpose, context }) }; }
       if (request.method === 'resources/templates/list') {
-        const view = await cup.project({ subject: subjectValue, context });
-        const templates = view.resources.filter(r => r.visibility === 'inspectable' || r.visibility === 'readable' || r.visibility === 'usable').map(r => ({ uriTemplate: `cup://${r.ref.id}`, name: r.ref.id, schema: r.schema }));
+        const view = await grantbound.project({ subject: subjectValue, context });
+        const templates = view.resources.filter(r => r.visibility === 'inspectable' || r.visibility === 'readable' || r.visibility === 'usable').map(r => ({ uriTemplate: `grantbound://${r.ref.id}`, name: r.ref.id, schema: r.schema }));
         return { jsonrpc: '2.0', id: request.id, result: { resourceTemplates: templates } };
       }
-      if (request.method === 'tools/list') { const view = await cup.project({ subject: subjectValue, goal: String(params.goal ?? ''), context }); return { jsonrpc: '2.0', id: request.id, result: { tools: view.capabilities.map(c => ({ name: c.id, description: c.description ?? `${c.id} (${c.risk} risk)`, inputSchema: c.inputSchema, _cup: c })) } }; }
+      if (request.method === 'tools/list') { const view = await grantbound.project({ subject: subjectValue, goal: String(params.goal ?? ''), context }); return { jsonrpc: '2.0', id: request.id, result: { tools: view.capabilities.map(c => ({ name: c.id, description: c.description ?? `${c.id} (${c.risk} risk)`, inputSchema: c.inputSchema, _grantbound: c })) } }; }
       if (request.method === 'tools/call') {
         const name = String(params.name ?? '');
         const args = params.arguments ?? {};
         const confirmation = (params.confirmation ?? context.confirmation) as Confirmation | undefined;
         const idempotencyKey = String(params.idempotencyKey ?? context.idempotencyKey ?? '') || undefined;
         const actionToken = typeof params.actionToken === 'string' ? params.actionToken : undefined;
-        const receipt = await cup.execute({ subject: subjectValue, capability: name, input: args, purpose: context.purpose, context, confirmation, idempotencyKey, actionToken, delegation: params.delegation as DelegationGrant | undefined });
+        const receipt = await grantbound.execute({ subject: subjectValue, capability: name, input: args, purpose: context.purpose, context, confirmation, idempotencyKey, actionToken, delegation: params.delegation as DelegationGrant | undefined });
         return { jsonrpc: '2.0', id: request.id, result: { isError: receipt.status !== 'succeeded', content: [{ type: 'text', text: JSON.stringify(receipt) }] } };
       }
       if (request.method === 'prompts/list') return { jsonrpc: '2.0', id: request.id, result: { prompts: (options.prompts ?? []).map(prompt => ({ name: prompt.name, description: prompt.description, arguments: prompt.arguments })) } };
       if (request.method === 'prompts/get') { const prompt = (options.prompts ?? []).find(item => item.name === String(params.name ?? '')); if (!prompt) return { jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Prompt not found' } }; return { jsonrpc: '2.0', id: request.id, result: await prompt.get((params.arguments as Record<string, unknown>) ?? {}, subjectValue) }; }
-      if (request.method === 'resources/subscribe') { const uri = String(params.uri ?? ''); const subscription = await cup.subscribe({ subject: subjectValue, resource: uri.replace(/^cup:\/\//, ''), events: (params.events as string[]) ?? ['updated'], context }); return { jsonrpc: '2.0', id: request.id, result: { subscribed: true, close: typeof subscription.close === 'function' } }; }
+      if (request.method === 'resources/subscribe') { const uri = String(params.uri ?? ''); const subscription = await grantbound.subscribe({ subject: subjectValue, resource: uri.replace(/^grantbound:\/\//, ''), events: (params.events as string[]) ?? ['updated'], context }); return { jsonrpc: '2.0', id: request.id, result: { subscribed: true, close: typeof subscription.close === 'function' } }; }
       return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };
     } catch (error) { return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: error instanceof Error ? error.message : 'Request failed' } }; }
   } };

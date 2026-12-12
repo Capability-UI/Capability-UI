@@ -20,7 +20,7 @@ function loadEnv(file: string): void {
 loadEnv(join(dirname(fileURLToPath(import.meta.url)), '../.env'));
 
 const app = await createAgentStudio({ databaseFile: keelDatabaseFile() });
-export const { cup } = app;
+export const { grantbound } = app;
 
 const { port } = await startExampleHost(app, {
   port: Number(process.env.PORT ?? 8784),

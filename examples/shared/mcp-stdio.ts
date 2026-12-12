@@ -1,4 +1,4 @@
-import { createMCPServer, subject, type CapabilityUI, type MCPRequest, type Subject } from '@capability-ui/core';
+import { createMCPServer, subject, type Grantbound, type MCPRequest, type Subject } from '@grantbound/core';
 import { stdin, stdout } from 'node:process';
 
 function parseMessages(buffer: Buffer): { messages: MCPRequest[]; rest: Buffer } {
@@ -30,12 +30,12 @@ function writeMessage(message: unknown): void {
 }
 
 export function runMcpStdio(options: {
-  cup: CapabilityUI;
+  grantbound: Grantbound;
   name: string;
   resolveSubject: (request: MCPRequest) => Subject;
 }): void {
   const server = createMCPServer({
-    cup: options.cup,
+    grantbound: options.grantbound,
     name: options.name,
     authenticate: request => options.resolveSubject(request),
   });

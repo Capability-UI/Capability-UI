@@ -27,7 +27,7 @@ export interface ResourceRegistry {
   list(): Resource[];
 }
 
-/** Adapter bundle for constructing a runtime without coupling CUP to a framework. */
+/** Adapter bundle for constructing a runtime without coupling Grantbound to a framework. */
 export interface RuntimeAdapters {
   identity?: unknown;
   policy?: unknown;

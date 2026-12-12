@@ -15,12 +15,12 @@ Delegation lets one subject give another subject a bounded ability to execute a 
 ## Issue a grant
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, defineCapability, subject } from '@capability-ui/core';
+import { Grantbound, defineCapability, subject } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const owner = subject('user:john', { role: 'owner', workspace: 'acme' });
 const worker = subject('agent:research-worker', { role: 'worker', workspace: 'acme' });
 
@@ -30,14 +30,14 @@ const searchPublicSources = defineCapability({
   sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'supported',
   reversibility: 'reversible', handler: async input => ({ input, sources: [] }),
 });
-cup.register(searchPublicSources);
+grantbound.register(searchPublicSources);
 
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'owner-may-delegate-search', principal: { id: owner.id }, operation: 'delegate',
   resource: { id: searchPublicSources.id }, priority: 20,
 });
 
-const grant = await cup.delegate({
+const grant = await grantbound.delegate({
   from: owner,
   to: worker,
   capability: searchPublicSources.id,
@@ -75,7 +75,7 @@ console.log(grant.id, grant.expiresAt);
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:john \
+grantbound --host ./dist/setup.js --subject user:john \
   tools call workspace.delegate \
   --args '{"to":"agent:research-worker","capability":"research.search-public","operations":["execute"],"purpose":"research","expiresInMs":900000}' \
   --confirm
@@ -84,15 +84,15 @@ cup --host ./dist/setup.js --subject user:john \
 </TabItem>
 </Tabs>
 
-The grant is stored by CUP. A host can persist it separately if it needs grants to survive process restarts, then restore equivalent state through its own policy or delegation store.
+The grant is stored by Grantbound. A host can persist it separately if it needs grants to survive process restarts, then restore equivalent state through its own policy or delegation store.
 
 ## Execute with the grant
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const receipt = await cup.execute({
+const receipt = await grantbound.execute({
   subject: worker,
   capability: searchPublicSources.id,
   input: { query: 'contract renewal practices' },
@@ -134,7 +134,7 @@ console.log(receipt.status, receipt.decision.reasonCode);
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject agent:research-worker \
+grantbound --host ./dist/setup.js --subject agent:research-worker \
   --purpose research \
   tools call research.search-public \
   --args '{"query":"contract renewal practices"}' \
@@ -144,17 +144,17 @@ cup --host ./dist/setup.js --subject agent:research-worker \
 </TabItem>
 </Tabs>
 
-The recipient and capability must match the grant. The grant must be stored in the current CUP instance, unexpired, purpose-matching, and limited to `execute`. CUP also checks that an explicit current deny still wins.
+The recipient and capability must match the grant. The grant must be stored in the current Grantbound instance, unexpired, purpose-matching, and limited to `execute`. Grantbound also checks that an explicit current deny still wins.
 
 ## Attenuate grants for a team
 
 A coordinator can issue separate grants to separate workers:
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const publicSearchGrant = await cup.delegate({
+const publicSearchGrant = await grantbound.delegate({
   from: owner, to: worker, capability: searchPublicSources.id,
   operations: ['execute'], scope: { domain: 'public' },
   purpose: 'research', expiresInMs: 10 * 60 * 1000,
@@ -189,7 +189,7 @@ const publicSearchGrant = await cup.delegate({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:john \
+grantbound --host ./dist/setup.js --subject user:john \
   tools call workspace.delegate \
   --args '{"to":"agent:research-worker","capability":"research.search-public","operations":["execute"],"purpose":"research","expiresInMs":600000,"scope":{"domain":"public"}}' \
   --confirm
@@ -198,7 +198,7 @@ cup --host ./dist/setup.js --subject user:john \
 </TabItem>
 </Tabs>
 
-Do not pass the owner’s subject to the worker’s downstream calls. The worker calls CUP as `agent:research-worker`, which makes the boundary visible in policies and receipts.
+Do not pass the owner’s subject to the worker’s downstream calls. The worker calls Grantbound as `agent:research-worker`, which makes the boundary visible in policies and receipts.
 
 ## Revocation
 

@@ -20,7 +20,7 @@ export interface ActionTokenService {
 export class MemoryActionTokenService implements ActionTokenService {
   private readonly tokens = new Map<string, ActionTokenClaims>();
   issue(input: Omit<ActionTokenClaims, 'token'>): string {
-    const token = `cup_at_${randomUUID().replaceAll('-', '')}`;
+    const token = `gb_at_${randomUUID().replaceAll('-', '')}`;
     this.tokens.set(token, { ...input, token });
     return token;
   }

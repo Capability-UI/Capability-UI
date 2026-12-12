@@ -1,10 +1,10 @@
-import type { CapabilityUI, Operation, Obligation, PrincipalSelector } from '@capability-ui/core';
+import type { Grantbound, Operation, Obligation, PrincipalSelector } from '@grantbound/core';
 
 const DATA_OPS: Operation[] = ['discover', 'inspect', 'read'];
 const ACTION_OPS: Operation[] = ['execute'];
 
 export function allowPrincipal(
-  cup: CapabilityUI,
+  grantbound: Grantbound,
   options: {
     id: string;
     principal: PrincipalSelector;
@@ -16,7 +16,7 @@ export function allowPrincipal(
   },
 ): void {
   for (const operation of options.operations) {
-    cup.policy.allow({
+    grantbound.policy.allow({
       id: `${options.id}:${operation}`,
       principal: options.principal,
       operation,
@@ -29,7 +29,7 @@ export function allowPrincipal(
 }
 
 export function allowDataRead(
-  cup: CapabilityUI,
+  grantbound: Grantbound,
   options: {
     id: string;
     principal: PrincipalSelector;
@@ -38,11 +38,11 @@ export function allowDataRead(
     obligations?: Obligation[];
   },
 ): void {
-  allowPrincipal(cup, { ...options, operations: DATA_OPS });
+  allowPrincipal(grantbound, { ...options, operations: DATA_OPS });
 }
 
 export function allowExecute(
-  cup: CapabilityUI,
+  grantbound: Grantbound,
   options: {
     id: string;
     principal: PrincipalSelector;
@@ -52,12 +52,12 @@ export function allowExecute(
     obligations?: Obligation[];
   },
 ): void {
-  allowPrincipal(cup, { ...options, operations: [options.operation ?? ACTION_OPS[0]!] });
+  allowPrincipal(grantbound, { ...options, operations: [options.operation ?? ACTION_OPS[0]!] });
 }
 
 export function allowDelegate(
-  cup: CapabilityUI,
+  grantbound: Grantbound,
   options: { id: string; principal: PrincipalSelector; resourceId: string; priority?: number },
 ): void {
-  allowPrincipal(cup, { ...options, operations: ['delegate'] });
+  allowPrincipal(grantbound, { ...options, operations: ['delegate'] });
 }

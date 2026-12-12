@@ -1,24 +1,24 @@
 ---
 id: cli
-title: CUP CLI
+title: Grantbound CLI
 sidebar_label: CLI
-description: Call the same CUP MCP methods from a command line client.
+description: Call the same Grantbound MCP methods from a command line client.
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-# CUP CLI
+# Grantbound CLI
 
-The `cup` binary is an MCP-shaped client. It does not add a second permission model. Each command becomes one JSON-RPC method and goes through `createMCPServer().handle()`. If CUP would deny the MCP call, the CLI prints that denial and exits `1`.
+The `grantbound` binary is an MCP-shaped client. It does not add a second permission model. Each command becomes one JSON-RPC method and goes through `createMCPServer().handle()`. If Grantbound would deny the MCP call, the CLI prints that denial and exits `1`.
 
-Install the package, compile a Stage 1 host that exports `{ cup }`, then run:
+Install the package, compile a Stage 1 host that exports `{ grantbound }`, then run:
 
 <Tabs groupId="surface">
 <TabItem value="cli" label="CLI">
 
 ```bash
-npx cup --host ./dist/setup.js --subject user:admin tools list
+npx grantbound --host ./dist/setup.js --subject user:admin tools list
 ```
 
 </TabItem>
@@ -34,13 +34,13 @@ npx cup --host ./dist/setup.js --subject user:admin tools list
 ```
 
 </TabItem>
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { runCupCli } from '@capability-ui/core';
+import { runGrantboundCli } from '@grantbound/core';
 
-await runCupCli({
-  cup,
+await runGrantboundCli({
+  grantbound,
   argv: ['--subject', 'user:admin', 'tools', 'list'],
 });
 ```
@@ -52,22 +52,22 @@ await runCupCli({
 
 ## Command map
 
-| CLI | MCP method | CUP call |
+| CLI | MCP method | Grantbound call |
 |---|---|---|
-| `cup init` | `initialize` | Session bind |
-| `cup resources list` | `resources/list` | `cup.discover()` |
-| `cup resources read <uri>` | `resources/read` | `cup.read()` |
-| `cup resources templates` | `resources/templates/list` | inspectable projection |
-| `cup tools list` | `tools/list` | `cup.project()` capabilities |
-| `cup tools call <name>` | `tools/call` | `cup.execute()` |
-| `cup prompts list` | `prompts/list` | registered prompts |
-| `cup prompts get <name>` | `prompts/get` | prompt template |
+| `grantbound init` | `initialize` | Session bind |
+| `grantbound resources list` | `resources/list` | `grantbound.discover()` |
+| `grantbound resources read <uri>` | `resources/read` | `grantbound.read()` |
+| `grantbound resources templates` | `resources/templates/list` | inspectable projection |
+| `grantbound tools list` | `tools/list` | `grantbound.project()` capabilities |
+| `grantbound tools call <name>` | `tools/call` | `grantbound.execute()` |
+| `grantbound prompts list` | `prompts/list` | registered prompts |
+| `grantbound prompts get <name>` | `prompts/get` | prompt template |
 
 ## Flags
 
 | Flag | Meaning |
 |---|---|
-| `--host <module>` | ESM module exporting `{ cup }` |
+| `--host <module>` | ESM module exporting `{ grantbound }` |
 | `--subject <id>` | Principal for this call |
 | `--purpose <text>` | Purpose bound into context |
 | `--context <json>` | Extra context object |
@@ -78,7 +78,7 @@ await runCupCli({
 | `--delegation <json>` | Delegation grant for an attenuated call |
 | `--help` | Print usage |
 
-Output is the MCP JSON-RPC response. Exit `1` for CUP or JSON-RPC failures. Exit `2` for usage errors.
+Output is the MCP JSON-RPC response. Exit `1` for Grantbound or JSON-RPC failures. Exit `2` for usage errors.
 
 ## Discover and read
 
@@ -86,13 +86,13 @@ Output is the MCP JSON-RPC response. Exit `1` for CUP or JSON-RPC failures. Exit
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:bob \
+grantbound --host ./dist/setup.js --subject user:bob \
   --context '{"workspaceId":"acme"}' --purpose contact_lookup \
   resources list
 
-cup --host ./dist/setup.js --subject user:bob \
+grantbound --host ./dist/setup.js --subject user:bob \
   --context '{"workspaceId":"acme"}' --purpose contact_lookup \
-  resources read cup://crm.contacts
+  resources read grantbound://crm.contacts
 ```
 
 </TabItem>
@@ -117,23 +117,23 @@ cup --host ./dist/setup.js --subject user:bob \
   "method": "resources/read",
   "params": {
     "subjectId": "user:bob",
-    "uri": "cup://crm.contacts",
+    "uri": "grantbound://crm.contacts",
     "context": { "workspaceId": "acme", "purpose": "contact_lookup" }
   }
 }
 ```
 
 </TabItem>
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-await cup.discover({
+await grantbound.discover({
   subject: bob,
   purpose: 'contact_lookup',
   context: { workspaceId: 'acme', purpose: 'contact_lookup' },
 });
 
-await cup.read({
+await grantbound.read({
   subject: bob,
   resource: 'crm.contacts',
   purpose: 'contact_lookup',
@@ -152,14 +152,14 @@ A first mutating call without `--confirm` is denied when the capability requires
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   --goal "create a contacts resource" tools list
 
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.addResource \
   --args '{"resourceId":"crm.contacts","name":"CRM Contacts","sensitivity":"confidential"}'
 
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.addResource \
   --args '{"resourceId":"crm.contacts","name":"CRM Contacts","sensitivity":"confidential"}' \
   --confirm --idempotency-key add-crm-contacts-v1
@@ -203,12 +203,12 @@ cup --host ./dist/setup.js --subject user:admin \
 ```
 
 </TabItem>
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-await cup.project({ subject: admin, goal: 'create a contacts resource', context: {} });
+await grantbound.project({ subject: admin, goal: 'create a contacts resource', context: {} });
 
-await cup.execute({
+await grantbound.execute({
   subject: admin,
   capability: 'workspace.addResource',
   input: { resourceId: 'crm.contacts', name: 'CRM Contacts', sensitivity: 'confidential' },
@@ -227,7 +227,7 @@ await cup.execute({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:bob \
+grantbound --host ./dist/setup.js --subject user:bob \
   tools call workspace.addResource \
   --args '{"resourceId":"crm.leads","name":"Leads","sensitivity":"confidential"}'
 # exit 1, reasonCode: NO_MATCHING_ALLOW
@@ -254,10 +254,10 @@ cup --host ./dist/setup.js --subject user:bob \
 ```
 
 </TabItem>
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const receipt = await cup.execute({
+const receipt = await grantbound.execute({
   subject: bob,
   capability: 'workspace.addResource',
   input: { resourceId: 'crm.leads', name: 'Leads', sensitivity: 'confidential' },
@@ -271,19 +271,19 @@ const receipt = await cup.execute({
 
 ## Programmatic use
 
-Use `runCupCli` in tests instead of spawning a process:
+Use `runGrantboundCli` in tests instead of spawning a process:
 
 ```ts
-import { createCupCli, runCupCli } from '@capability-ui/core';
+import { createGrantboundCli, runGrantboundCli } from '@grantbound/core';
 
-const cli = createCupCli({ cup, name: 'acme-workspace' });
+const cli = createGrantboundCli({ grantbound, name: 'acme-workspace' });
 
-const listed = await runCupCli({
-  cup,
+const listed = await runGrantboundCli({
+  grantbound,
   argv: ['--subject', 'user:admin', 'resources', 'list'],
 });
 ```
 
 ## What the CLI is not
 
-The CLI is not a policy editor that bypasses CUP. Creating a resource, principal, or allow rule is still `tools call` against a capability the current subject may execute. If Bob cannot see `workspace.addResource` in `tools list`, `cup --subject user:bob tools call workspace.addResource` is still denied.
+The CLI is not a policy editor that bypasses Grantbound. Creating a resource, principal, or allow rule is still `tools call` against a capability the current subject may execute. If Bob cannot see `workspace.addResource` in `tools list`, `grantbound --subject user:bob tools call workspace.addResource` is still denied.

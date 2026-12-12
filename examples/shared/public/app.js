@@ -5,7 +5,7 @@ const state = {
   previewByCapability: {},
 };
 
-const BASE = (document.querySelector('meta[name="cup-base"]')?.getAttribute('content') ?? '').replace(/\/$/, '');
+const BASE = (document.querySelector('meta[name="grantbound-base"]')?.getAttribute('content') ?? '').replace(/\/$/, '');
 
 const $ = (id) => document.getElementById(id);
 
@@ -284,8 +284,8 @@ async function boot() {
   if (state.meta.layout === 'chat') {
     document.querySelector('.shell').classList.add('chat');
     $('chat-pane').hidden = false;
-    $('openai-base').value = localStorage.getItem('cup.openai.base') ?? state.meta.model.baseUrl;
-    $('openai-model').value = localStorage.getItem('cup.openai.model') ?? state.meta.model.model;
+    $('openai-base').value = localStorage.getItem('grantbound.openai.base') ?? state.meta.model.baseUrl;
+    $('openai-model').value = localStorage.getItem('grantbound.openai.model') ?? state.meta.model.model;
     addChat('system', state.meta.model.hasServerKey
       ? 'Server OPENAI_API_KEY is set. Browser fields override it for this session only.'
       : 'Set an API key in the form or as OPENAI_API_KEY. The generated UI still works without a model.');
@@ -294,8 +294,8 @@ async function boot() {
       const message = $('chat-input').value.trim();
       if (!message) return;
       $('chat-input').value = '';
-      localStorage.setItem('cup.openai.base', $('openai-base').value);
-      localStorage.setItem('cup.openai.model', $('openai-model').value);
+      localStorage.setItem('grantbound.openai.base', $('openai-base').value);
+      localStorage.setItem('grantbound.openai.model', $('openai-model').value);
       addChat('user', message);
       try {
         const result = await api('/api/chat', {

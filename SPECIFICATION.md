@@ -1,4 +1,4 @@
-# Capability UI Protocol specification
+# Grantbound specification
 
 The complete, versioned HTML specification is included in this repository at [`specification/index.html`](specification/index.html).
 
@@ -6,7 +6,7 @@ A copy is shipped with the Docusaurus site and is available at `/specification/`
 
 The specification defines:
 
-- The agent-neutral CUP model
+- The agent-neutral Grantbound model
 - Subjects, resources, capabilities, policies, and authorized views
 - Discovery, inspection, reading, and execution
 - Field-level filtering and structural redaction

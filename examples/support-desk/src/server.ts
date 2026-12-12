@@ -3,7 +3,7 @@ import { startExampleHost } from '../../shared/host.ts';
 import { createSupportDesk, supportDatabaseFile } from './domain.ts';
 
 const app = await createSupportDesk({ databaseFile: supportDatabaseFile() });
-export const { cup } = app;
+export const { grantbound } = app;
 
 const { port } = await startExampleHost(app, {
   port: Number(process.env.PORT ?? 8783),

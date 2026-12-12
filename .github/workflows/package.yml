@@ -57,7 +57,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
           registry-url: https://npm.pkg.github.com
-          scope: '@capability-ui'
+          scope: '@grantbound'
 
       - name: Install
         run: npm ci

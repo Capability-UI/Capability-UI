@@ -9,7 +9,7 @@ import {
   type AuthorizedView,
   type MCPRequest,
   type Subject,
-} from '@capability-ui/core';
+} from '@grantbound/core';
 import { runMcpStdio, subjectFromRequest } from './mcp-stdio.ts';
 import type { ExampleApp, ExamplePrincipal, UiSurface } from './types.ts';
 
@@ -105,7 +105,7 @@ function serveFile(res: ServerResponse, file: string, basePath = ''): void {
   if (extname(file) === '.html') {
     const href = basePath ? `${basePath}/` : '/';
     const html = readFileSync(file, 'utf8')
-      .replace('<head>', `<head>\n    <base href="${href}" />\n    <meta name="cup-base" content="${basePath}" />`);
+      .replace('<head>', `<head>\n    <base href="${href}" />\n    <meta name="grantbound-base" content="${basePath}" />`);
     res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
     res.end(html);
     return;
@@ -196,7 +196,7 @@ export function createExampleDispatcher(
   options: ExampleHostOptions = {},
 ): (req: IncomingMessage, res: ServerResponse) => Promise<boolean> {
   const mcp = createMCPServer({
-    cup: app.cup,
+    grantbound: app.grantbound,
     name: app.name,
     authenticate: request => resolveSubject(app, request),
   });
@@ -248,7 +248,7 @@ export function createExampleDispatcher(
           title: app.title,
           mcp: `${origin}${basePath}/mcp`,
           stdio: 'pass --stdio to this process',
-          policyVersion: app.cup.policy.version(),
+          policyVersion: app.grantbound.policy.version(),
         });
         return true;
       }
@@ -280,7 +280,7 @@ export function createExampleDispatcher(
 
       if (req.method === 'GET' && url.pathname === '/api/view') {
         const subject = subjectById(app, url.searchParams.get('subject'));
-        const view = await app.cup.project({
+        const view = await app.grantbound.project({
           subject,
           goal: url.searchParams.get('goal') ?? app.title,
           context: contextFrom(url.searchParams),
@@ -296,7 +296,7 @@ export function createExampleDispatcher(
           json(res, 400, { error: 'resource is required' });
           return true;
         }
-        const result = await app.cup.read({
+        const result = await app.grantbound.read({
           subject,
           resource,
           purpose: url.searchParams.get('purpose') ?? 'example',
@@ -307,7 +307,7 @@ export function createExampleDispatcher(
       }
 
       if (req.method === 'GET' && url.pathname === '/api/receipts') {
-        json(res, 200, { receipts: app.cup.receipts.all().slice(-40).reverse() });
+        json(res, 200, { receipts: app.grantbound.receipts.all().slice(-40).reverse() });
         return true;
       }
 
@@ -324,7 +324,7 @@ export function createExampleDispatcher(
           connection: 'keep-alive',
           'access-control-allow-origin': '*',
         });
-        const subscription = await app.cup.subscribe({
+        const subscription = await app.grantbound.subscribe({
           subject,
           resource,
           events: ['updated'],
@@ -364,7 +364,7 @@ export function createExampleDispatcher(
           purpose?: string;
         };
         const subject = subjectById(app, body.subjectId ?? null);
-        const prepared = await app.cup.prepare({
+        const prepared = await app.grantbound.prepare({
           subject,
           capability: String(body.capability ?? ''),
           input: body.input,
@@ -387,14 +387,14 @@ export function createExampleDispatcher(
         };
         const subject = subjectById(app, body.subjectId ?? null);
         const capability = String(body.capability ?? '');
-        const prepared = await app.cup.prepare({
+        const prepared = await app.grantbound.prepare({
           subject,
           capability,
           input: body.input,
           purpose: body.purpose ?? 'example',
           context: { purpose: body.purpose ?? 'example', channel: 'web' },
         });
-        const receipt = await app.cup.execute({
+        const receipt = await app.grantbound.execute({
           ...prepared.request,
           actionToken: body.actionToken,
           confirmation: body.confirm === false
@@ -465,7 +465,7 @@ export function createExampleDispatcher(
         const openai = (body.openai ?? {}) as { apiKey?: string; baseUrl?: string; model?: string };
         const apiKey = openai.apiKey || process.env.OPENAI_API_KEY;
         const subject = subjectById(app, typeof body.subjectId === 'string' ? body.subjectId : null);
-        const view = await app.cup.project({
+        const view = await app.grantbound.project({
           subject,
           goal: typeof body.message === 'string' ? body.message : app.title,
           context: { purpose: 'example', channel: 'web' },
@@ -501,7 +501,7 @@ export function createExampleDispatcher(
             : undefined;
           json(res, 200, {
             text: String(result.text ?? composed?.text ?? 'Done.')
-              .replace(/```cup-ui\s*[\s\S]*?```/gi, '')
+              .replace(/```grantbound-ui\s*[\s\S]*?```/gi, '')
               .trim(),
             surfaces: constrained?.surfaces ?? nextSurfaces,
             suggestions: constrained?.suggestions ?? composed?.suggestions ?? [],
@@ -525,7 +525,7 @@ export function createExampleDispatcher(
         }
         const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
         const subject = subjectById(app, typeof body.subjectId === 'string' ? body.subjectId : null);
-        const view = await app.cup.project({
+        const view = await app.grantbound.project({
           subject,
           goal: typeof body.message === 'string' ? body.message : app.title,
           context: { purpose: 'example', channel: 'web' },
@@ -571,7 +571,7 @@ export async function startExampleHost(
 ): Promise<{ port: number; close: () => Promise<void> }> {
   if (options.stdio || process.argv.includes('--stdio')) {
     runMcpStdio({
-      cup: app.cup,
+      grantbound: app.grantbound,
       name: app.name,
       resolveSubject: request => resolveSubject(app, request),
     });

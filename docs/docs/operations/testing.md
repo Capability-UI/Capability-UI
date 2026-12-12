@@ -1,6 +1,6 @@
 ---
 id: testing
-title: Test CUP integrations
+title: Test Grantbound integrations
 sidebar_label: Testing
 description: Build conformance tests around authorization, execution, delegation, and adapters.
 ---
@@ -8,28 +8,28 @@ description: Build conformance tests around authorization, execution, delegation
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-# Test CUP integrations
+# Test Grantbound integrations
 
-A CUP test suite should test what a caller can learn, what it can propose, what it can execute, and what happens when policy changes. Success-only tests miss the security boundary.
+A Grantbound test suite should test what a caller can learn, what it can propose, what it can execute, and what happens when policy changes. Success-only tests miss the security boundary.
 
 ## Test a denied request first
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CapabilityUI, subject } from '@capability-ui/core';
+import { Grantbound, subject } from '@grantbound/core';
 
 test('denies an unconfigured read', async () => {
-  const cup = new CapabilityUI();
+  const grantbound = new Grantbound();
   const user = subject('user:test');
-  cup.register({ id: 'private.data', type: 'data', version: '1', sensitivity: 'restricted', schema: { type: 'array' }, async read() { return [{ secret: true }]; } });
+  grantbound.register({ id: 'private.data', type: 'data', version: '1', sensitivity: 'restricted', schema: { type: 'array' }, async read() { return [{ secret: true }]; } });
 
   await assert.rejects(
-    cup.read({ subject: user, resource: 'private.data', context: { purpose: 'test' } }),
-    /CUP_NOT_AUTHORIZED:NO_MATCHING_ALLOW/,
+    grantbound.read({ subject: user, resource: 'private.data', context: { purpose: 'test' } }),
+    /GB_NOT_AUTHORIZED:NO_MATCHING_ALLOW/,
   );
 });
 ```
@@ -44,20 +44,20 @@ test('denies an unconfigured read', async () => {
   "method": "resources/read",
   "params": {
     "subjectId": "user:test",
-    "uri": "cup://private.data",
+    "uri": "grantbound://private.data",
     "context": { "purpose": "test" }
   }
 }
 ```
 
-Expected JSON-RPC error: `CUP_NOT_AUTHORIZED:NO_MATCHING_ALLOW`.
+Expected JSON-RPC error: `GB_NOT_AUTHORIZED:NO_MATCHING_ALLOW`.
 
 </TabItem>
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:test \
-  --purpose test resources read cup://private.data
+grantbound --host ./dist/setup.js --subject user:test \
+  --purpose test resources read grantbound://private.data
 # exit 1
 ```
 
@@ -67,22 +67,22 @@ cup --host ./dist/setup.js --subject user:test \
 ## Test the handler boundary
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
 test('does not invoke a handler when confirmation is missing', async () => {
-  const cup = new CapabilityUI();
+  const grantbound = new Grantbound();
   const user = subject('user:test');
   let calls = 0;
-  cup.register({
+  grantbound.register({
     id: 'dangerous.action', type: 'capability', version: '1', sensitivity: 'restricted', schema: { type: 'object' },
     inputSchema: { type: 'object', required: ['value'] }, outputSchema: { type: 'object' },
     sideEffects: ['Changes production'], risk: 'critical', confirmation: 'explicit', idempotency: 'required', reversibility: 'irreversible',
     handler: async () => { calls += 1; return {}; },
   });
-  cup.policy.allow({ id: 'allow', principal: { id: user.id }, operation: 'execute', resource: { id: 'dangerous.action' }, priority: 10 });
+  grantbound.policy.allow({ id: 'allow', principal: { id: user.id }, operation: 'execute', resource: { id: 'dangerous.action' }, priority: 10 });
 
-  const receipt = await cup.execute({ subject: user, capability: 'dangerous.action', input: { value: 1 }, context: { purpose: 'test' } });
+  const receipt = await grantbound.execute({ subject: user, capability: 'dangerous.action', input: { value: 1 }, context: { purpose: 'test' } });
   assert.equal(receipt.status, 'denied');
   assert.equal(receipt.decision.reasonCode, 'CONFIRMATION_REQUIRED');
   assert.equal(calls, 0);
@@ -112,7 +112,7 @@ test('does not invoke a handler when confirmation is missing', async () => {
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:test \
+grantbound --host ./dist/setup.js --subject user:test \
   --purpose test tools call dangerous.action --args '{"value":1}'
 # exit 1, CONFIRMATION_REQUIRED
 ```
@@ -138,7 +138,7 @@ Test at least these cases:
 - delegation cannot invoke a different capability
 - handler errors produce failed receipts
 - subscriptions close and stop receiving callbacks
-- MCP `tools/list` and `tools/call` use CUP decisions
+- MCP `tools/list` and `tools/call` use Grantbound decisions
 
 ## Property-style checks
 

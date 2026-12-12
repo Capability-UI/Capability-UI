@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ANONYMOUS_ACTOR,
-  CapabilityUI,
+  Grantbound,
   type Capability,
   type Resource,
   type Subject,
@@ -17,7 +17,7 @@ import {
   MemoryReceiptSink,
   pickIdsAndCounts,
   PostgresPersistence,
-  CUP_POSTGRES_SCHEMA,
+  GRANTBOUND_POSTGRES_SCHEMA,
   OPERATIONS,
   scrubReceiptsForResource,
   stripReceiptContent,
@@ -53,9 +53,9 @@ function sendMail(handler: (input: unknown) => Promise<unknown>): Capability {
 }
 
 test('denies by default and returns a reason', async () => {
-  const cup = new CapabilityUI();
-  cup.register(notes());
-  const decision = await cup.authorize({
+  const grantbound = new Grantbound();
+  grantbound.register(notes());
+  const decision = await grantbound.authorize({
     subject: other, operation: 'read', resource: { id: 'notes.john' }, context: {}
   });
   assert.equal(decision.effect, 'deny');
@@ -63,37 +63,37 @@ test('denies by default and returns a reason', async () => {
 });
 
 test('projects only discoverable resources and allowed capabilities', async () => {
-  const cup = new CapabilityUI();
-  cup.register(notes());
-  cup.policy.allow({
+  const grantbound = new Grantbound();
+  grantbound.register(notes());
+  grantbound.policy.allow({
     id: 'john-discover-notes', principal: { id: john.id },
     operation: 'discover', resource: { id: 'notes.john' }, priority: 10
   });
-  cup.policy.allow({
+  grantbound.policy.allow({
     id: 'john-read-notes', principal: { id: john.id },
     operation: 'read', resource: { id: 'notes.john' }, priority: 10
   });
-  const view = await cup.project({ subject: john, goal: 'read notes', context: {} });
+  const view = await grantbound.project({ subject: john, goal: 'read notes', context: {} });
   assert.equal(view.resources.length, 1);
   assert.equal(view.resources[0]?.ref.id, 'notes.john');
   assert.equal(view.resources[0]?.visibility, 'readable');
 });
 
 test('deny overrides allow at equal priority', async () => {
-  const cup = new CapabilityUI(); cup.register(notes());
-  cup.policy.allow({ id: 'allow', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, priority: 10 });
-  cup.policy.deny({ id: 'deny', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, priority: 10 });
-  const result = await cup.authorize({ subject: john, operation: 'read', resource: { id: 'notes.john' }, context: {} });
+  const grantbound = new Grantbound(); grantbound.register(notes());
+  grantbound.policy.allow({ id: 'allow', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, priority: 10 });
+  grantbound.policy.deny({ id: 'deny', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, priority: 10 });
+  const result = await grantbound.authorize({ subject: john, operation: 'read', resource: { id: 'notes.john' }, context: {} });
   assert.equal(result.effect, 'deny');
   assert.equal(result.reasonCode, 'EXPLICIT_DENY');
 });
 
 test('execute validates authorization and writes a receipt', async () => {
   let calls = 0;
-  const cup = new CapabilityUI();
-  cup.register(sendMail(async () => { calls++; return { providerId: 'm1' }; }));
-  cup.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
-  const receipt = await cup.execute({
+  const grantbound = new Grantbound();
+  grantbound.register(sendMail(async () => { calls++; return { providerId: 'm1' }; }));
+  grantbound.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const receipt = await grantbound.execute({
     subject: john, capability: 'mail.send',
     input: { to: ['a@example.com'], body: 'Hello' },
     idempotencyKey: 'mail-test-1',
@@ -101,17 +101,17 @@ test('execute validates authorization and writes a receipt', async () => {
   });
   assert.equal(receipt.status, 'denied');
   assert.equal(calls, 0);
-  assert.equal(cup.receipts.all().length, 1);
+  assert.equal(grantbound.receipts.all().length, 1);
 });
 
 test('execute invokes an allowed capability with a matching confirmation', async () => {
   const seen: unknown[] = [];
-  const cup = new CapabilityUI();
-  cup.register(sendMail(async input => { seen.push(input); return { sent: true }; }));
-  cup.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const grantbound = new Grantbound();
+  grantbound.register(sendMail(async input => { seen.push(input); return { sent: true }; }));
+  grantbound.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
   const input = { to: ['a@example.com'], body: 'Hello' };
-  const prepared = await cup.prepare({ subject: john, capability: 'mail.send', input, context: {} });
-  const receipt: Receipt = await cup.execute({
+  const prepared = await grantbound.prepare({ subject: john, capability: 'mail.send', input, context: {} });
+  const receipt: Receipt = await grantbound.execute({
     subject: john, capability: 'mail.send', input,
     idempotencyKey: 'mail-test-2',
     confirmation: { inputHash: prepared.inputHash, confirmedBy: john.id }, context: {}
@@ -123,25 +123,25 @@ test('execute invokes an allowed capability with a matching confirmation', async
 });
 
 test('policy scope must match the request scope', async () => {
-  const cup = new CapabilityUI();
-  cup.register(notes());
-  cup.policy.allow({ id: 'acme-read', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, scope: { workspaceId: 'acme' }, priority: 10 });
-  const denied = await cup.authorize({ subject: john, operation: 'read', resource: { id: 'notes.john' }, scope: { workspaceId: 'other' }, context: {} });
+  const grantbound = new Grantbound();
+  grantbound.register(notes());
+  grantbound.policy.allow({ id: 'acme-read', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, scope: { workspaceId: 'acme' }, priority: 10 });
+  const denied = await grantbound.authorize({ subject: john, operation: 'read', resource: { id: 'notes.john' }, scope: { workspaceId: 'other' }, context: {} });
   assert.equal(denied.effect, 'deny');
 });
 
 test('read applies redact obligations before returning records', async () => {
-  const cup = new CapabilityUI();
-  cup.register({ ...notes(), read: async () => [{ title: 'Brief', secret: 'hidden' }] });
-  cup.policy.allow({ id: 'john-read', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, obligations: [{ type: 'redact', fields: ['secret'] }], priority: 10 });
-  const result = await cup.read({ subject: john, resource: 'notes.john', context: {} });
+  const grantbound = new Grantbound();
+  grantbound.register({ ...notes(), read: async () => [{ title: 'Brief', secret: 'hidden' }] });
+  grantbound.policy.allow({ id: 'john-read', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, obligations: [{ type: 'redact', fields: ['secret'] }], priority: 10 });
+  const result = await grantbound.read({ subject: john, resource: 'notes.john', context: {} });
   assert.deepEqual(result.items, [{ title: 'Brief' }]);
 });
 
 test('delegation attenuates the recipient scope', async () => {
-  const cup = new CapabilityUI(); cup.register(notes());
-  cup.policy.allow({ id: 'john-delegate', principal: { id: john.id }, operation: 'delegate', resource: { id: 'notes.john' }, priority: 10 });
-  const grant = await cup.delegate({
+  const grantbound = new Grantbound(); grantbound.register(notes());
+  grantbound.policy.allow({ id: 'john-delegate', principal: { id: john.id }, operation: 'delegate', resource: { id: 'notes.john' }, priority: 10 });
+  const grant = await grantbound.delegate({
     from: john, to: other, capability: 'notes.john',
     operations: ['read'], scope: { fields: ['title'] }, purpose: 'briefing', expiresInMs: 60_000
   });
@@ -150,68 +150,68 @@ test('delegation attenuates the recipient scope', async () => {
 });
 
 test('rejects unauthenticated protected requests', async () => {
-  const cup = new CapabilityUI(); cup.register(notes());
+  const grantbound = new Grantbound(); grantbound.register(notes());
   const anonymous = { ...john, authenticated: false };
-  const decision = await cup.authorize({ subject: anonymous, operation: 'read', resource: { id: 'notes.john' }, context: {} });
+  const decision = await grantbound.authorize({ subject: anonymous, operation: 'read', resource: { id: 'notes.john' }, context: {} });
   assert.equal(decision.reasonCode, 'NO_ACCOUNT');
 });
 
 test('canonicalizes nested input keys for confirmation', async () => {
-  const cup = new CapabilityUI(); let calls = 0;
-  cup.register({ ...sendMail(async () => { calls++; return { ok: true }; }), inputSchema: { type: 'object' } });
-  cup.policy.allow({ id: 'mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const grantbound = new Grantbound(); let calls = 0;
+  grantbound.register({ ...sendMail(async () => { calls++; return { ok: true }; }), inputSchema: { type: 'object' } });
+  grantbound.policy.allow({ id: 'mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
   const first = { message: { subject: 'Hi', body: 'Hello' } };
-  const prepared = await cup.prepare({ subject: john, capability: 'mail.send', input: first, context: {} });
+  const prepared = await grantbound.prepare({ subject: john, capability: 'mail.send', input: first, context: {} });
   const reordered = { message: { body: 'Hello', subject: 'Hi' } };
-  const result = await cup.execute({ ...prepared.request, input: reordered, idempotencyKey: 'mail-test-3', confirmation: { inputHash: prepared.inputHash, confirmedBy: john.id } });
+  const result = await grantbound.execute({ ...prepared.request, input: reordered, idempotencyKey: 'mail-test-3', confirmation: { inputHash: prepared.inputHash, confirmedBy: john.id } });
   assert.equal(result.status, 'succeeded'); assert.equal(calls, 1);
 });
 
 test('rejects an execution after its prepared policy version becomes stale', async () => {
-  const cup = new CapabilityUI(); cup.register(sendMail(async () => ({ ok: true })));
-  cup.policy.allow({ id: 'mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
-  const prepared = await cup.prepare({ subject: john, capability: 'mail.send', input: { to: ['a@example.com'], body: 'Hi' }, context: {} });
-  cup.policy.deny({ id: 'revoked', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 20 });
-  const result = await cup.execute({ ...prepared.request, idempotencyKey: 'mail-test-4', confirmation: { inputHash: prepared.inputHash, confirmedBy: john.id } });
+  const grantbound = new Grantbound(); grantbound.register(sendMail(async () => ({ ok: true })));
+  grantbound.policy.allow({ id: 'mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const prepared = await grantbound.prepare({ subject: john, capability: 'mail.send', input: { to: ['a@example.com'], body: 'Hi' }, context: {} });
+  grantbound.policy.deny({ id: 'revoked', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 20 });
+  const result = await grantbound.execute({ ...prepared.request, idempotencyKey: 'mail-test-4', confirmation: { inputHash: prepared.inputHash, confirmedBy: john.id } });
   assert.equal(result.decision.reasonCode, 'PREPARED_DECISION_STALE');
 });
 
 test('enforces stored delegation grants during execution', async () => {
-  const cup = new CapabilityUI(); let calls = 0;
-  cup.register(defineCapability({ id: 'notes.read', version: '1.0', sensitivity: 'personal', schema: { type: 'object' }, operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'reversible', handler: async () => { calls++; return { ok: true }; } }));
-  cup.policy.allow({ id: 'delegate', principal: { id: john.id }, operation: 'delegate', resource: { id: 'notes.read' }, priority: 10 });
-  const grant = await cup.delegate({ from: john, to: other, capability: 'notes.read', operations: ['execute'], purpose: 'briefing', expiresInMs: 60_000 });
-  const result = await cup.execute({ subject: other, capability: 'notes.read', input: {}, purpose: 'briefing', delegation: grant, context: {} });
+  const grantbound = new Grantbound(); let calls = 0;
+  grantbound.register(defineCapability({ id: 'notes.read', version: '1.0', sensitivity: 'personal', schema: { type: 'object' }, operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'reversible', handler: async () => { calls++; return { ok: true }; } }));
+  grantbound.policy.allow({ id: 'delegate', principal: { id: john.id }, operation: 'delegate', resource: { id: 'notes.read' }, priority: 10 });
+  const grant = await grantbound.delegate({ from: john, to: other, capability: 'notes.read', operations: ['execute'], purpose: 'briefing', expiresInMs: 60_000 });
+  const result = await grantbound.execute({ subject: other, capability: 'notes.read', input: {}, purpose: 'briefing', delegation: grant, context: {} });
   assert.equal(result.status, 'succeeded'); assert.equal(calls, 1);
 });
 
 test('serves authorized tools through MCP JSON-RPC', async () => {
-  const cup = new CapabilityUI();
-  cup.register(defineCapability({ id: 'notes.summarize', version: '1.0', sensitivity: 'personal', schema: { type: 'object' }, operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'reversible', handler: async () => ({ summary: 'done' }) }));
-  cup.policy.allow({ id: 'mcp-tool', principal: { id: 'service:mcp' }, operation: 'execute', resource: { id: 'notes.summarize' }, priority: 10 });
-  const server = createMCPServer({ name: 'test', cup });
+  const grantbound = new Grantbound();
+  grantbound.register(defineCapability({ id: 'notes.summarize', version: '1.0', sensitivity: 'personal', schema: { type: 'object' }, operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'reversible', handler: async () => ({ summary: 'done' }) }));
+  grantbound.policy.allow({ id: 'mcp-tool', principal: { id: 'service:mcp' }, operation: 'execute', resource: { id: 'notes.summarize' }, priority: 10 });
+  const server = createMCPServer({ name: 'test', grantbound });
   const response = await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   assert.equal((response.result as { tools: unknown[] }).tools.length, 1);
 });
 
 test('issues and enforces a subject-bound action token', async () => {
-  const cup = new CapabilityUI();
-  cup.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'none' });
-  cup.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
-  const view = await cup.project({ subject: john, context: {} });
+  const grantbound = new Grantbound();
+  grantbound.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'none' });
+  grantbound.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const view = await grantbound.project({ subject: john, context: {} });
   const token = view.capabilities[0]?.actionToken;
   assert.ok(token);
-  const denied = await cup.execute({ subject: other, capability: 'mail.send', input: {}, actionToken: token, idempotencyKey: 'token-test', context: {} });
+  const denied = await grantbound.execute({ subject: other, capability: 'mail.send', input: {}, actionToken: token, idempotencyKey: 'token-test', context: {} });
   assert.equal(denied.status, 'denied');
   assert.equal(denied.decision.reasonCode, 'INVALID_ACTION_TOKEN');
 });
 
 test('queries in-memory receipts by actor and capability', async () => {
-  const cup = new CapabilityUI();
-  cup.register({ ...notes(), read: async () => [{ title: 'Brief' }] });
-  cup.policy.allow({ id: 'john-read', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, priority: 10 });
-  await cup.read({ subject: john, resource: 'notes.john', context: {} });
-  const receipts = cup.receipts.find?.({ actorId: john.id, capability: 'notes.john' });
+  const grantbound = new Grantbound();
+  grantbound.register({ ...notes(), read: async () => [{ title: 'Brief' }] });
+  grantbound.policy.allow({ id: 'john-read', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, priority: 10 });
+  await grantbound.read({ subject: john, resource: 'notes.john', context: {} });
+  const receipts = grantbound.receipts.find?.({ actorId: john.id, capability: 'notes.john' });
   assert.equal(receipts?.length, 1);
 });
 
@@ -228,55 +228,55 @@ test('postgres persistence uses parameterized receipt writes', async () => {
   const db = { query: async <T>(sql: string, values?: readonly unknown[]) => { calls.push({ sql, values }); return { rows: [] as T[] }; } };
   const store = new PostgresPersistence(db);
   await store.appendReceipt({ id: 'r1', status: 'denied', actor: john, capability: 'mail.send', inputHash: 'hash', decision: { requestId: 'req', effect: 'deny', reasonCode: 'NO_MATCHING_ALLOW', matchedPolicies: [], obligations: [], policyVersion: 'policy-1' }, createdAt: new Date().toISOString() });
-  const receiptInsert = calls.find(call => /insert into cup_receipts/i.test(call.sql));
+  const receiptInsert = calls.find(call => /insert into gb_receipts/i.test(call.sql));
   assert.ok(receiptInsert);
   assert.match(receiptInsert.sql, /values \(\$1,\$2/);
   assert.equal(receiptInsert.values?.[0], 'r1');
-  assert.match(CUP_POSTGRES_SCHEMA, /create table if not exists cup_prepared_actions/);
+  assert.match(GRANTBOUND_POSTGRES_SCHEMA, /create table if not exists gb_prepared_actions/);
 });
 
 test('postgres schema includes durable delegation grants', () => {
-  assert.match(CUP_POSTGRES_SCHEMA, /create table if not exists cup_delegation_grants/);
+  assert.match(GRANTBOUND_POSTGRES_SCHEMA, /create table if not exists gb_delegation_grants/);
 });
 
 test('rejects required-idempotency actions without a key', async () => {
-  const cup = new CapabilityUI();
-  cup.register(sendMail(async () => ({ sent: true })));
-  cup.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
-  const receipt = await cup.execute({ subject: john, capability: 'mail.send', input: { to: ['a@example.com'], body: 'Hi' }, context: {} });
+  const grantbound = new Grantbound();
+  grantbound.register(sendMail(async () => ({ sent: true })));
+  grantbound.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const receipt = await grantbound.execute({ subject: john, capability: 'mail.send', input: { to: ['a@example.com'], body: 'Hi' }, context: {} });
   assert.equal(receipt.status, 'denied');
   assert.equal(receipt.decision.reasonCode, 'IDEMPOTENCY_KEY_REQUIRED');
 });
 
 test('returns the same receipt for a duplicate idempotency key', async () => {
-  const cup = new CapabilityUI(); let calls = 0;
-  cup.register({ ...sendMail(async () => { calls++; return { sent: true }; }), confirmation: 'none' });
-  cup.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const grantbound = new Grantbound(); let calls = 0;
+  grantbound.register({ ...sendMail(async () => { calls++; return { sent: true }; }), confirmation: 'none' });
+  grantbound.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
   const request = { subject: john, capability: 'mail.send', input: { to: ['a@example.com'], body: 'Hi' }, idempotencyKey: 'same-key', context: {} } as const;
-  const first = await cup.execute(request); const second = await cup.execute(request);
+  const first = await grantbound.execute(request); const second = await grantbound.execute(request);
   assert.equal(first.id, second.id); assert.equal(calls, 1);
 });
 
 test('MCP exposes prompts and session metadata', async () => {
-  const cup = new CapabilityUI();
-  const server = createMCPServer({ name: 'test', cup, prompts: [{ name: 'brief', description: 'Make a brief', get: args => ({ args }) }] });
+  const grantbound = new Grantbound();
+  const server = createMCPServer({ name: 'test', grantbound, prompts: [{ name: 'brief', description: 'Make a brief', get: args => ({ args }) }] });
   const initialized = await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize' });
-  assert.equal((initialized.result as { _cup: { session: { transport: string } } })._cup.session.transport, 'streamable_http');
+  assert.equal((initialized.result as { _grantbound: { session: { transport: string } } })._grantbound.session.transport, 'streamable_http');
   const listed = await server.handle({ jsonrpc: '2.0', id: 2, method: 'prompts/list' });
   assert.equal((listed.result as { prompts: unknown[] }).prompts.length, 1);
-  const prompt = await server.handle({ jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'brief', arguments: { topic: 'CUP' } } });
-  assert.deepEqual(prompt.result, { args: { topic: 'CUP' } });
+  const prompt = await server.handle({ jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'brief', arguments: { topic: 'Grantbound' } } });
+  assert.deepEqual(prompt.result, { args: { topic: 'Grantbound' } });
 });
 
 test('uses injected clock and nonce providers', async () => {
-  const cup = new CapabilityUI({ clock: () => new Date('2030-01-01T00:00:00Z'), nonce: () => 'fixed-id' });
-  const decision = await cup.authorize({ subject: john, operation: 'read', resource: { id: 'missing' }, context: {} });
+  const grantbound = new Grantbound({ clock: () => new Date('2030-01-01T00:00:00Z'), nonce: () => 'fixed-id' });
+  const decision = await grantbound.authorize({ subject: john, operation: 'read', resource: { id: 'missing' }, context: {} });
   assert.equal(decision.requestId, 'fixed-id');
 });
 
 test('capability description propagates to the authorized view and tool mapping', async () => {
-  const cup = new CapabilityUI();
-  cup.register(defineCapability({
+  const grantbound = new Grantbound();
+  grantbound.register(defineCapability({
     id: 'notes.summarize', version: '1.0', sensitivity: 'personal',
     description: 'Summarize a note into a short abstract.',
     schema: { type: 'object' },
@@ -284,8 +284,8 @@ test('capability description propagates to the authorized view and tool mapping'
     sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'reversible',
     handler: async () => ({ summary: 'done' }),
   }));
-  cup.policy.allow({ id: 'john-summarize', principal: { id: john.id }, operation: 'execute', resource: { id: 'notes.summarize' }, priority: 10 });
-  const view = await cup.project({ subject: john, context: {} });
+  grantbound.policy.allow({ id: 'john-summarize', principal: { id: john.id }, operation: 'execute', resource: { id: 'notes.summarize' }, priority: 10 });
+  const view = await grantbound.project({ subject: john, context: {} });
   const authorized = view.capabilities.find(capability => capability.id === 'notes.summarize');
   assert.ok(authorized, 'capability should be authorized');
   assert.equal(authorized?.description, 'Summarize a note into a short abstract.');
@@ -294,50 +294,50 @@ test('capability description propagates to the authorized view and tool mapping'
 });
 
 test('tool mapping falls back to a synthesized description when none is set', async () => {
-  const cup = new CapabilityUI();
-  cup.register(defineCapability({
+  const grantbound = new Grantbound();
+  grantbound.register(defineCapability({
     id: 'notes.archive', version: '1.0', sensitivity: 'personal',
     schema: { type: 'object' },
     operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: [], risk: 'medium', confirmation: 'none', idempotency: 'none', reversibility: 'reversible',
     handler: async () => ({ archived: true }),
   }));
-  cup.policy.allow({ id: 'john-archive', principal: { id: john.id }, operation: 'execute', resource: { id: 'notes.archive' }, priority: 10 });
-  const view = await cup.project({ subject: john, context: {} });
+  grantbound.policy.allow({ id: 'john-archive', principal: { id: john.id }, operation: 'execute', resource: { id: 'notes.archive' }, priority: 10 });
+  const view = await grantbound.project({ subject: john, context: {} });
   const authorized = view.capabilities.find(capability => capability.id === 'notes.archive');
   assert.equal(authorized?.description, undefined);
   assert.equal(capabilityToTool(authorized!).description, 'notes.archive (medium risk)');
 });
 
 test('executes a separately authorized reversal capability', async () => {
-  const cup = new CapabilityUI();
+  const grantbound = new Grantbound();
   let reversed = false;
-  cup.register({ id: 'task.create', type: 'capability', version: '1', sensitivity: 'personal', schema: { type: 'object' }, operation: 'create', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: ['Creates a task'], risk: 'medium', confirmation: 'none', idempotency: 'required', reversibility: 'reversible', reverseCapability: 'task.delete', handler: async () => ({ taskId: 't1' }) });
-  cup.register({ id: 'task.delete', type: 'capability', version: '1', sensitivity: 'personal', schema: { type: 'object' }, operation: 'delete', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: ['Deletes a task'], risk: 'high', confirmation: 'none', idempotency: 'required', reversibility: 'irreversible', handler: async () => { reversed = true; return { deleted: true }; } });
-  cup.policy.allow({ id: 'create', principal: { id: john.id }, operation: 'create', resource: { id: 'task.create' }, priority: 10 });
-  cup.policy.allow({ id: 'delete', principal: { id: john.id }, operation: 'delete', resource: { id: 'task.delete' }, priority: 10 });
-  const original = await cup.execute({ subject: john, capability: 'task.create', input: {}, idempotencyKey: 'create-1', context: {} });
-  const undone = await cup.reverse(original.id, { subject: john, idempotencyKey: 'delete-1', context: {} });
+  grantbound.register({ id: 'task.create', type: 'capability', version: '1', sensitivity: 'personal', schema: { type: 'object' }, operation: 'create', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: ['Creates a task'], risk: 'medium', confirmation: 'none', idempotency: 'required', reversibility: 'reversible', reverseCapability: 'task.delete', handler: async () => ({ taskId: 't1' }) });
+  grantbound.register({ id: 'task.delete', type: 'capability', version: '1', sensitivity: 'personal', schema: { type: 'object' }, operation: 'delete', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: ['Deletes a task'], risk: 'high', confirmation: 'none', idempotency: 'required', reversibility: 'irreversible', handler: async () => { reversed = true; return { deleted: true }; } });
+  grantbound.policy.allow({ id: 'create', principal: { id: john.id }, operation: 'create', resource: { id: 'task.create' }, priority: 10 });
+  grantbound.policy.allow({ id: 'delete', principal: { id: john.id }, operation: 'delete', resource: { id: 'task.delete' }, priority: 10 });
+  const original = await grantbound.execute({ subject: john, capability: 'task.create', input: {}, idempotencyKey: 'create-1', context: {} });
+  const undone = await grantbound.reverse(original.id, { subject: john, idempotencyKey: 'delete-1', context: {} });
   assert.equal(undone.status, 'succeeded');
   assert.equal(reversed, true);
 });
 
 test('read receipts set operation and omit the query payload', async () => {
-  const cup = new CapabilityUI();
-  cup.register({ ...notes(), read: async () => [{ title: 'Brief' }] });
-  cup.policy.allow({ id: 'john-read', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, priority: 10 });
-  await cup.read({ subject: john, resource: 'notes.john', query: { q: 'secret-search' }, context: {} });
-  const receipt = cup.receipts.all()[0];
+  const grantbound = new Grantbound();
+  grantbound.register({ ...notes(), read: async () => [{ title: 'Brief' }] });
+  grantbound.policy.allow({ id: 'john-read', principal: { id: john.id }, operation: 'read', resource: { id: 'notes.john' }, priority: 10 });
+  await grantbound.read({ subject: john, resource: 'notes.john', query: { q: 'secret-search' }, context: {} });
+  const receipt = grantbound.receipts.all()[0];
   assert.equal(receipt?.operation, 'read');
   assert.equal(receipt?.status, 'succeeded');
   assert.equal(JSON.stringify(receipt).includes('secret-search'), false);
 });
 
 test('denied read writes a receipt then throws', async () => {
-  const cup = new CapabilityUI();
-  cup.register({ ...notes(), read: async () => [{ title: 'Brief' }] });
-  await assert.rejects(() => cup.read({ subject: other, resource: 'notes.john', query: { q: 'hidden' }, context: {} }), /CUP_NOT_AUTHORIZED:NO_MATCHING_ALLOW/);
-  const receipt = cup.receipts.all()[0];
+  const grantbound = new Grantbound();
+  grantbound.register({ ...notes(), read: async () => [{ title: 'Brief' }] });
+  await assert.rejects(() => grantbound.read({ subject: other, resource: 'notes.john', query: { q: 'hidden' }, context: {} }), /GB_NOT_AUTHORIZED:NO_MATCHING_ALLOW/);
+  const receipt = grantbound.receipts.all()[0];
   assert.equal(receipt?.status, 'denied');
   assert.equal(receipt?.operation, 'read');
   assert.equal(receipt?.capability, 'notes.john');
@@ -349,10 +349,10 @@ test('denied read writes a receipt then throws', async () => {
 });
 
 test('unauthenticated execute records a denied NO_ACCOUNT receipt', async () => {
-  const cup = new CapabilityUI();
-  cup.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'none', idempotency: 'none' });
+  const grantbound = new Grantbound();
+  grantbound.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'none', idempotency: 'none' });
   const guest = { ...john, authenticated: false };
-  const receipt = await cup.execute({ subject: guest, capability: 'mail.send', input: { body: 'secret-body' }, context: {} });
+  const receipt = await grantbound.execute({ subject: guest, capability: 'mail.send', input: { body: 'secret-body' }, context: {} });
   assert.equal(receipt.status, 'denied');
   assert.equal(receipt.operation, 'execute');
   assert.equal(receipt.decision.reasonCode, 'NO_ACCOUNT');
@@ -362,44 +362,44 @@ test('unauthenticated execute records a denied NO_ACCOUNT receipt', async () => 
 });
 
 test('denied receipts can be disabled on the server', async () => {
-  const cup = new CapabilityUI({ writeDeniedReceipts: false });
-  cup.register({ ...notes(), read: async () => [] });
-  await assert.rejects(() => cup.read({ subject: other, resource: 'notes.john', context: {} }), /CUP_NOT_AUTHORIZED/);
-  assert.equal(cup.receipts.all().length, 0);
+  const grantbound = new Grantbound({ writeDeniedReceipts: false });
+  grantbound.register({ ...notes(), read: async () => [] });
+  await assert.rejects(() => grantbound.read({ subject: other, resource: 'notes.john', context: {} }), /GB_NOT_AUTHORIZED/);
+  assert.equal(grantbound.receipts.all().length, 0);
 });
 
 test('denied-receipt writer can sample guest denials', async () => {
   let seen = 0;
-  const cup = new CapabilityUI({
+  const grantbound = new Grantbound({
     writeDeniedReceipts: context => {
       seen += 1;
       return context.actor.id === john.id;
     },
   });
-  cup.register(sendMail(async () => ({ sent: true })));
-  await cup.execute({ subject: other, capability: 'mail.send', input: {}, context: {} });
-  await cup.execute({ subject: john, capability: 'mail.send', input: {}, context: {} });
+  grantbound.register(sendMail(async () => ({ sent: true })));
+  await grantbound.execute({ subject: other, capability: 'mail.send', input: {}, context: {} });
+  await grantbound.execute({ subject: john, capability: 'mail.send', input: {}, context: {} });
   assert.equal(seen, 2);
-  assert.equal(cup.receipts.all().length, 1);
-  assert.equal(cup.receipts.all()[0]?.actor.id, john.id);
+  assert.equal(grantbound.receipts.all().length, 1);
+  assert.equal(grantbound.receipts.all()[0]?.actor.id, john.id);
 });
 
 test('update, delete, and move are first-class operations', async () => {
-  const cup = new CapabilityUI();
+  const grantbound = new Grantbound();
   const deleted: string[] = [];
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'notes.update', version: '1.0', sensitivity: 'personal', schema: { type: 'object' },
     operation: 'update', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: ['Updates a note'], idempotency: 'none', reversibility: 'reversible',
     handler: async input => ({ id: (input as { id: string }).id, updated: true, body: 'secret' }),
   }));
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'notes.delete', version: '1.0', sensitivity: 'personal', schema: { type: 'object' },
     operation: 'delete', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: ['Deletes a note'], idempotency: 'none', reversibility: 'irreversible',
     handler: async input => { deleted.push((input as { id: string }).id); return { id: (input as { id: string }).id, body: 'gone' }; },
   }));
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'notes.move', version: '1.0', sensitivity: 'personal', schema: { type: 'object' },
     operation: 'move',
     inputSchema: { type: 'object', required: ['id', 'toType'], properties: { id: { type: 'string' }, toType: { type: 'string' } } },
@@ -407,34 +407,34 @@ test('update, delete, and move are first-class operations', async () => {
     sideEffects: ['Moves a note'], risk: 'medium', confirmation: 'none', idempotency: 'none', reversibility: 'irreversible',
     handler: async input => ({ id: (input as { id: string }).id, toType: (input as { toType: string }).toType }),
   }));
-  cup.policy.allow({ id: 'u', principal: { id: john.id }, operation: 'update', resource: { id: 'notes.update' }, priority: 10 });
-  cup.policy.allow({ id: 'd', principal: { id: john.id }, operation: 'delete', resource: { id: 'notes.delete' }, priority: 10 });
-  cup.policy.allow({ id: 'm', principal: { id: john.id }, operation: 'move', resource: { id: 'notes.move' }, priority: 10 });
-  cup.policy.allow({ id: 'du', principal: { id: john.id }, operation: 'discover', resource: { id: 'notes.update' }, priority: 10 });
-  cup.policy.allow({ id: 'dd', principal: { id: john.id }, operation: 'discover', resource: { id: 'notes.delete' }, priority: 10 });
-  cup.policy.allow({ id: 'dm', principal: { id: john.id }, operation: 'discover', resource: { id: 'notes.move' }, priority: 10 });
+  grantbound.policy.allow({ id: 'u', principal: { id: john.id }, operation: 'update', resource: { id: 'notes.update' }, priority: 10 });
+  grantbound.policy.allow({ id: 'd', principal: { id: john.id }, operation: 'delete', resource: { id: 'notes.delete' }, priority: 10 });
+  grantbound.policy.allow({ id: 'm', principal: { id: john.id }, operation: 'move', resource: { id: 'notes.move' }, priority: 10 });
+  grantbound.policy.allow({ id: 'du', principal: { id: john.id }, operation: 'discover', resource: { id: 'notes.update' }, priority: 10 });
+  grantbound.policy.allow({ id: 'dd', principal: { id: john.id }, operation: 'discover', resource: { id: 'notes.delete' }, priority: 10 });
+  grantbound.policy.allow({ id: 'dm', principal: { id: john.id }, operation: 'discover', resource: { id: 'notes.move' }, priority: 10 });
 
-  const listed = await cup.discover({ subject: john, context: {} });
+  const listed = await grantbound.discover({ subject: john, context: {} });
   assert.deepEqual(listed.map(item => item.ref.id).sort(), ['notes.delete', 'notes.move', 'notes.update']);
 
-  const view = await cup.project({ subject: john, context: {} });
+  const view = await grantbound.project({ subject: john, context: {} });
   assert.deepEqual(view.capabilities.map(item => item.operation).sort(), ['delete', 'move', 'update']);
   const deleteCap = view.capabilities.find(item => item.id === 'notes.delete');
   assert.equal(deleteCap?.risk, 'high');
   assert.equal(deleteCap?.confirmation, 'explicit');
 
-  const updated = await cup.execute({ subject: john, capability: 'notes.update', input: { id: 'n1', body: 'secret' }, context: {} });
+  const updated = await grantbound.execute({ subject: john, capability: 'notes.update', input: { id: 'n1', body: 'secret' }, context: {} });
   assert.equal(updated.status, 'succeeded');
   assert.equal(updated.operation, 'update');
   assert.deepEqual(updated.resourceRefs, [{ id: 'n1' }]);
   assert.deepEqual(updated.resultSummary, { id: 'n1' });
   assert.equal(JSON.stringify(updated).includes('secret'), false);
 
-  const preparedDelete = await cup.prepare({ subject: john, capability: 'notes.delete', input: { id: 'n1' }, context: {} });
-  const deniedDelete = await cup.execute({ subject: john, capability: 'notes.delete', input: { id: 'n1' }, context: {} });
+  const preparedDelete = await grantbound.prepare({ subject: john, capability: 'notes.delete', input: { id: 'n1' }, context: {} });
+  const deniedDelete = await grantbound.execute({ subject: john, capability: 'notes.delete', input: { id: 'n1' }, context: {} });
   assert.equal(deniedDelete.status, 'denied');
   assert.equal(deniedDelete.decision.reasonCode, 'CONFIRMATION_REQUIRED');
-  const deletedReceipt = await cup.execute({
+  const deletedReceipt = await grantbound.execute({
     subject: john, capability: 'notes.delete', input: { id: 'n1' },
     confirmation: { inputHash: preparedDelete.inputHash, confirmedBy: john.id }, context: {},
   });
@@ -443,48 +443,48 @@ test('update, delete, and move are first-class operations', async () => {
   assert.equal(deletedReceipt.resultSummary, undefined);
   assert.deepEqual(deleted, ['n1']);
 
-  const moved = await cup.execute({ subject: john, capability: 'notes.move', input: { id: 'n1', toType: 'archive.notes' }, context: {} });
+  const moved = await grantbound.execute({ subject: john, capability: 'notes.move', input: { id: 'n1', toType: 'archive.notes' }, context: {} });
   assert.equal(moved.status, 'succeeded');
   assert.equal(moved.operation, 'move');
   assert.deepEqual(moved.resourceRefs, [{ id: 'n1' }, { id: 'archive.notes' }]);
 
-  const server = createMCPServer({ name: 'test', cup, authenticate: () => john });
+  const server = createMCPServer({ name: 'test', grantbound, authenticate: () => john });
   const initialized = await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize' });
-  assert.deepEqual((initialized.result as { _cup: { operations: string[] } })._cup.operations, [...OPERATIONS]);
+  assert.deepEqual((initialized.result as { _grantbound: { operations: string[] } })._grantbound.operations, [...OPERATIONS]);
   const tools = await server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  const names = (tools.result as { tools: Array<{ name: string; _cup: { operation: string } }> }).tools;
-  assert.equal(names.find(item => item.name === 'notes.move')?._cup.operation, 'move');
+  const names = (tools.result as { tools: Array<{ name: string; _grantbound: { operation: string } }> }).tools;
+  assert.equal(names.find(item => item.name === 'notes.move')?._grantbound.operation, 'move');
 });
 
 test('move without id and toType is denied', async () => {
-  const cup = new CapabilityUI();
-  cup.register(defineCapability({
+  const grantbound = new Grantbound();
+  grantbound.register(defineCapability({
     id: 'notes.move', version: '1.0', sensitivity: 'personal', schema: { type: 'object' },
     operation: 'move', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'irreversible',
     handler: async () => ({ ok: true }),
   }));
-  cup.policy.allow({ id: 'm', principal: { id: john.id }, operation: 'move', resource: { id: 'notes.move' }, priority: 10 });
-  const receipt = await cup.execute({ subject: john, capability: 'notes.move', input: { id: 'n1' }, context: {} });
+  grantbound.policy.allow({ id: 'm', principal: { id: john.id }, operation: 'move', resource: { id: 'notes.move' }, priority: 10 });
+  const receipt = await grantbound.execute({ subject: john, capability: 'notes.move', input: { id: 'n1' }, context: {} });
   assert.equal(receipt.status, 'denied');
   assert.equal(receipt.decision.reasonCode, 'INVALID_INPUT');
 });
 
 test('confirmation hashes are HMAC when a host key is configured', async () => {
-  const cup = new CapabilityUI({ confirmationKey: 'host-secret' });
-  cup.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'explicit' });
-  cup.policy.allow({ id: 'mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const grantbound = new Grantbound({ confirmationKey: 'host-secret' });
+  grantbound.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'explicit' });
+  grantbound.policy.allow({ id: 'mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
   const input = { to: ['a@example.com'], body: 'Hi' };
-  const prepared = await cup.prepare({ subject: john, capability: 'mail.send', input, context: {} });
-  const bound = canonicalConfirmationHash({ capability: 'mail.send', operation: 'execute', input, policyVersion: cup.policy.version() }, 'host-secret');
+  const prepared = await grantbound.prepare({ subject: john, capability: 'mail.send', input, context: {} });
+  const bound = canonicalConfirmationHash({ capability: 'mail.send', operation: 'execute', input, policyVersion: grantbound.policy.version() }, 'host-secret');
   assert.equal(prepared.inputHash, bound);
   assert.notEqual(prepared.inputHash, canonicalInputHash(input, 'host-secret'));
-  const denied = await cup.execute({
+  const denied = await grantbound.execute({
     subject: john, capability: 'mail.send', input, idempotencyKey: 'hmac-1',
     confirmation: { inputHash: canonicalInputHash(input), confirmedBy: john.id }, context: {},
   });
   assert.equal(denied.status, 'denied');
-  const allowed = await cup.execute({
+  const allowed = await grantbound.execute({
     subject: john, capability: 'mail.send', input, idempotencyKey: 'hmac-2',
     confirmation: { inputHash: prepared.inputHash, confirmedBy: john.id }, context: {},
   });
@@ -525,10 +525,10 @@ test('MemoryReceiptSink.scrubForResource mutates matching receipts', async () =>
 });
 
 test('unauthenticated execute records an anonymous actor even when a victim id is supplied', async () => {
-  const cup = new CapabilityUI();
-  cup.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'none', idempotency: 'none' });
+  const grantbound = new Grantbound();
+  grantbound.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'none', idempotency: 'none' });
   const victim = subject('user:victim', {}, false);
-  const receipt = await cup.execute({ subject: victim, capability: 'mail.send', input: { id: 'row-1' }, context: {} });
+  const receipt = await grantbound.execute({ subject: victim, capability: 'mail.send', input: { id: 'row-1' }, context: {} });
   assert.equal(receipt.status, 'denied');
   assert.equal(receipt.decision.reasonCode, 'NO_ACCOUNT');
   assert.deepEqual(receipt.actor, ANONYMOUS_ACTOR);
@@ -536,30 +536,30 @@ test('unauthenticated execute records an anonymous actor even when a victim id i
 });
 
 test('confirmation hashes bind capability and operation so archive cannot confirm delete', async () => {
-  const cup = new CapabilityUI();
+  const grantbound = new Grantbound();
   const input = { id: 'row-1' };
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'log.archive', version: '1.0', sensitivity: 'personal', schema: { type: 'object' },
     operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: [], risk: 'high', confirmation: 'explicit', idempotency: 'none', reversibility: 'irreversible',
     handler: async () => ({ archived: true }),
   }));
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'log.delete', version: '1.0', sensitivity: 'personal', schema: { type: 'object' },
     operation: 'delete', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: [], idempotency: 'none', reversibility: 'irreversible',
     handler: async () => ({ deleted: true }),
   }));
-  cup.policy.allow({ id: 'a', principal: { id: john.id }, operation: 'execute', resource: { id: 'log.archive' }, priority: 10 });
-  cup.policy.allow({ id: 'd', principal: { id: john.id }, operation: 'delete', resource: { id: 'log.delete' }, priority: 10 });
-  const archived = await cup.prepare({ subject: john, capability: 'log.archive', input, context: {} });
-  const reused = await cup.execute({
+  grantbound.policy.allow({ id: 'a', principal: { id: john.id }, operation: 'execute', resource: { id: 'log.archive' }, priority: 10 });
+  grantbound.policy.allow({ id: 'd', principal: { id: john.id }, operation: 'delete', resource: { id: 'log.delete' }, priority: 10 });
+  const archived = await grantbound.prepare({ subject: john, capability: 'log.archive', input, context: {} });
+  const reused = await grantbound.execute({
     subject: john, capability: 'log.delete', input,
     confirmation: { inputHash: archived.inputHash, confirmedBy: john.id }, context: {},
   });
   assert.equal(reused.status, 'denied');
   assert.equal(reused.decision.reasonCode, 'CONFIRMATION_REQUIRED');
-  const allowed = await cup.execute({
+  const allowed = await grantbound.execute({
     subject: john, capability: 'log.archive', input,
     confirmation: { inputHash: archived.inputHash, confirmedBy: john.id }, context: {},
   });
@@ -572,21 +572,21 @@ test('hashesMatch uses equal-length timing-safe compare', () => {
   assert.equal(hashesMatch('abc', 'ab'), false);
 });
 
-test('denied receipt write failures do not replace CUP_NOT_AUTHORIZED', async () => {
+test('denied receipt write failures do not replace GB_NOT_AUTHORIZED', async () => {
   const logged: unknown[] = [];
   const original = console.error;
   console.error = (...args: unknown[]) => { logged.push(args); };
   try {
-    const cup = new CapabilityUI({
+    const grantbound = new Grantbound({
       receipts: {
         async append() { throw new Error('fk_violation'); },
         all() { return []; },
       },
     });
-    cup.register({ ...notes(), read: async () => [{ title: 'Brief' }] });
-    await assert.rejects(() => cup.read({ subject: subject('user:victim', {}, false), resource: 'notes.john', context: {} }), /CUP_NOT_AUTHORIZED:NO_ACCOUNT/);
+    grantbound.register({ ...notes(), read: async () => [{ title: 'Brief' }] });
+    await assert.rejects(() => grantbound.read({ subject: subject('user:victim', {}, false), resource: 'notes.john', context: {} }), /GB_NOT_AUTHORIZED:NO_ACCOUNT/);
     assert.equal(logged.length, 1);
-    assert.match(String(logged[0]), /CUP denied-receipt write failed/);
+    assert.match(String(logged[0]), /Grantbound denied-receipt write failed/);
     assert.match(String(logged[0]), /fk_violation/);
   } finally {
     console.error = original;
@@ -594,20 +594,20 @@ test('denied receipt write failures do not replace CUP_NOT_AUTHORIZED', async ()
 });
 
 test('scrubForResource also scrubs cached idempotent receipts', async () => {
-  const cup = new CapabilityUI();
-  cup.register({
+  const grantbound = new Grantbound();
+  grantbound.register({
     ...sendMail(async () => ({ sent: true, body: 'secret-mail' })),
     confirmation: 'none',
     idempotency: 'supported',
   });
-  cup.policy.allow({ id: 'mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
-  const first = await cup.execute({
+  grantbound.policy.allow({ id: 'mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const first = await grantbound.execute({
     subject: john, capability: 'mail.send', input: { to: ['a@example.com'], body: 'secret-mail' },
     idempotencyKey: 'same-key', context: {},
   });
   assert.ok(first.inputHash);
-  cup.scrubForResource('mail.send');
-  const replay = await cup.execute({
+  grantbound.scrubForResource('mail.send');
+  const replay = await grantbound.execute({
     subject: john, capability: 'mail.send', input: { to: ['a@example.com'], body: 'secret-mail' },
     idempotencyKey: 'same-key', context: {},
   });
@@ -625,57 +625,57 @@ test('pickIdsAndCounts keeps only string or number ids array elements', () => {
 });
 
 test('delete high-risk explicit confirmation defaults apply on direct register', async () => {
-  const cup = new CapabilityUI();
-  cup.register({
+  const grantbound = new Grantbound();
+  grantbound.register({
     id: 'notes.purge', type: 'capability', version: '1.0', sensitivity: 'personal',
     schema: { type: 'object' }, operation: 'delete', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: [], idempotency: 'none', reversibility: 'irreversible',
     handler: async () => ({ ok: true }),
   } as unknown as Capability);
-  cup.policy.allow({ id: 'p', principal: { id: john.id }, operation: 'delete', resource: { id: 'notes.purge' }, priority: 10 });
-  cup.policy.allow({ id: 'd', principal: { id: john.id }, operation: 'discover', resource: { id: 'notes.purge' }, priority: 10 });
-  const view = await cup.project({ subject: john, context: {} });
+  grantbound.policy.allow({ id: 'p', principal: { id: john.id }, operation: 'delete', resource: { id: 'notes.purge' }, priority: 10 });
+  grantbound.policy.allow({ id: 'd', principal: { id: john.id }, operation: 'discover', resource: { id: 'notes.purge' }, priority: 10 });
+  const view = await grantbound.project({ subject: john, context: {} });
   const cap = view.capabilities.find(item => item.id === 'notes.purge');
   assert.equal(cap?.risk, 'high');
   assert.equal(cap?.confirmation, 'explicit');
 });
 
 test('guest denials use NO_ACCOUNT; authenticated denials use NO_MATCHING_ALLOW; public guest allow still works', async () => {
-  const cup = new CapabilityUI();
-  cup.register({ ...notes(), id: 'notes.private', read: async () => [{ title: 'private' }] });
-  cup.register({ ...notes(), id: 'notes.public', read: async () => [{ title: 'public' }] });
-  cup.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'none', idempotency: 'none' });
-  cup.register(defineCapability({
+  const grantbound = new Grantbound();
+  grantbound.register({ ...notes(), id: 'notes.private', read: async () => [{ title: 'private' }] });
+  grantbound.register({ ...notes(), id: 'notes.public', read: async () => [{ title: 'public' }] });
+  grantbound.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'none', idempotency: 'none' });
+  grantbound.register(defineCapability({
     id: 'ping.public', version: '1.0', sensitivity: 'public', schema: { type: 'object' },
     operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'irreversible',
     handler: async () => ({ ok: true }),
   }));
-  cup.policy.allow({ id: 'public-read', principal: { any: true }, operation: 'read', resource: { id: 'notes.public' }, priority: 10 });
-  cup.policy.allow({ id: 'public-discover', principal: { any: true }, operation: 'discover', resource: { id: 'notes.public' }, priority: 10 });
-  cup.policy.allow({ id: 'public-exec', principal: { any: true }, operation: 'execute', resource: { id: 'ping.public' }, priority: 10 });
+  grantbound.policy.allow({ id: 'public-read', principal: { any: true }, operation: 'read', resource: { id: 'notes.public' }, priority: 10 });
+  grantbound.policy.allow({ id: 'public-discover', principal: { any: true }, operation: 'discover', resource: { id: 'notes.public' }, priority: 10 });
+  grantbound.policy.allow({ id: 'public-exec', principal: { any: true }, operation: 'execute', resource: { id: 'ping.public' }, priority: 10 });
   const guest = subject('user:guest', {}, false);
 
-  const guestDiscover = await cup.authorize({ subject: guest, operation: 'discover', resource: { id: 'notes.private' }, context: {} });
+  const guestDiscover = await grantbound.authorize({ subject: guest, operation: 'discover', resource: { id: 'notes.private' }, context: {} });
   assert.equal(guestDiscover.reasonCode, 'NO_ACCOUNT');
-  const signedInDiscover = await cup.authorize({ subject: other, operation: 'discover', resource: { id: 'notes.private' }, context: {} });
+  const signedInDiscover = await grantbound.authorize({ subject: other, operation: 'discover', resource: { id: 'notes.private' }, context: {} });
   assert.equal(signedInDiscover.reasonCode, 'NO_MATCHING_ALLOW');
-  await assert.rejects(() => cup.subscribe({ subject: guest, resource: 'notes.private', events: ['changed'], context: {} }), /CUP_NOT_AUTHORIZED:NO_ACCOUNT/);
-  await assert.rejects(() => cup.subscribe({ subject: other, resource: 'notes.private', events: ['changed'], context: {} }), /CUP_NOT_AUTHORIZED:NO_MATCHING_ALLOW/);
-  await assert.rejects(() => cup.read({ subject: guest, resource: 'notes.private', context: {} }), /CUP_NOT_AUTHORIZED:NO_ACCOUNT/);
-  await assert.rejects(() => cup.read({ subject: other, resource: 'notes.private', context: {} }), /CUP_NOT_AUTHORIZED:NO_MATCHING_ALLOW/);
-  const publicRead = await cup.read({ subject: guest, resource: 'notes.public', context: {} });
+  await assert.rejects(() => grantbound.subscribe({ subject: guest, resource: 'notes.private', events: ['changed'], context: {} }), /GB_NOT_AUTHORIZED:NO_ACCOUNT/);
+  await assert.rejects(() => grantbound.subscribe({ subject: other, resource: 'notes.private', events: ['changed'], context: {} }), /GB_NOT_AUTHORIZED:NO_MATCHING_ALLOW/);
+  await assert.rejects(() => grantbound.read({ subject: guest, resource: 'notes.private', context: {} }), /GB_NOT_AUTHORIZED:NO_ACCOUNT/);
+  await assert.rejects(() => grantbound.read({ subject: other, resource: 'notes.private', context: {} }), /GB_NOT_AUTHORIZED:NO_MATCHING_ALLOW/);
+  const publicRead = await grantbound.read({ subject: guest, resource: 'notes.public', context: {} });
   assert.deepEqual(publicRead.items, [{ title: 'public' }]);
-  const listed = await cup.discover({ subject: guest, context: {} });
+  const listed = await grantbound.discover({ subject: guest, context: {} });
   assert.deepEqual(listed.map(item => item.ref.id), ['notes.public']);
 
-  const guestExec = await cup.execute({ subject: guest, capability: 'mail.send', input: {}, context: {} });
+  const guestExec = await grantbound.execute({ subject: guest, capability: 'mail.send', input: {}, context: {} });
   assert.equal(guestExec.status, 'denied');
   assert.equal(guestExec.decision.reasonCode, 'NO_ACCOUNT');
-  const signedInExec = await cup.execute({ subject: other, capability: 'mail.send', input: {}, context: {} });
+  const signedInExec = await grantbound.execute({ subject: other, capability: 'mail.send', input: {}, context: {} });
   assert.equal(signedInExec.status, 'denied');
   assert.equal(signedInExec.decision.reasonCode, 'NO_MATCHING_ALLOW');
-  const publicExec = await cup.execute({ subject: guest, capability: 'ping.public', input: {}, context: {} });
+  const publicExec = await grantbound.execute({ subject: guest, capability: 'ping.public', input: {}, context: {} });
   assert.equal(publicExec.status, 'succeeded');
 });
 

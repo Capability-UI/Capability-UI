@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CapabilityUI, defineCapability, runCupCli, type Subject } from '../src/index.js';
+import { Grantbound, defineCapability, runGrantboundCli, type Subject } from '../src/index.js';
 
 const john: Subject = {
   id: 'user:john', type: 'user', authenticated: true,
@@ -8,17 +8,17 @@ const john: Subject = {
 };
 
 test('CLI lists authorized tools for the subject', async () => {
-  const cup = new CapabilityUI();
-  cup.register(defineCapability({
+  const grantbound = new Grantbound();
+  grantbound.register(defineCapability({
     id: 'notes.summarize', version: '1.0', sensitivity: 'personal', schema: { type: 'object' },
     operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'reversible',
     handler: async () => ({ summary: 'done' }),
   }));
-  cup.policy.allow({ id: 'john-tool', principal: { id: john.id }, operation: 'execute', resource: { id: 'notes.summarize' }, priority: 10 });
+  grantbound.policy.allow({ id: 'john-tool', principal: { id: john.id }, operation: 'execute', resource: { id: 'notes.summarize' }, priority: 10 });
   const output: string[] = [];
-  const result = await runCupCli({
-    cup,
+  const result = await runGrantboundCli({
+    grantbound,
     argv: ['--subject', john.id, 'tools', 'list'],
     write: text => { output.push(text); },
   });
@@ -27,16 +27,16 @@ test('CLI lists authorized tools for the subject', async () => {
 });
 
 test('CLI denies an unauthorized tool call', async () => {
-  const cup = new CapabilityUI();
-  cup.register(defineCapability({
+  const grantbound = new Grantbound();
+  grantbound.register(defineCapability({
     id: 'workspace.addResource', version: '1.0', sensitivity: 'confidential', schema: { type: 'object' },
     operation: 'create', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: [], risk: 'medium', confirmation: 'none', idempotency: 'none', reversibility: 'reversible',
     handler: async () => ({ created: true }),
   }));
   const output: string[] = [];
-  const result = await runCupCli({
-    cup,
+  const result = await runGrantboundCli({
+    grantbound,
     argv: ['--subject', john.id, 'tools', 'call', 'workspace.addResource', '--args', '{}'],
     write: text => { output.push(text); },
   });
@@ -45,22 +45,22 @@ test('CLI denies an unauthorized tool call', async () => {
 });
 
 test('CLI confirms and executes an allowed tool', async () => {
-  const cup = new CapabilityUI();
-  cup.register(defineCapability({
+  const grantbound = new Grantbound();
+  grantbound.register(defineCapability({
     id: 'mail.send', version: '1.0', sensitivity: 'confidential', schema: { type: 'object' },
     operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     sideEffects: ['external_message'], risk: 'high', confirmation: 'explicit', idempotency: 'required',
     reversibility: 'irreversible', handler: async () => ({ sent: true }),
   }));
-  cup.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
-  const denied = await runCupCli({
-    cup,
+  grantbound.policy.allow({ id: 'john-mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
+  const denied = await runGrantboundCli({
+    grantbound,
     argv: ['--subject', john.id, 'tools', 'call', 'mail.send', '--args', '{"body":"Hi"}'],
     write: () => {},
   });
   assert.equal(denied.exitCode, 1);
-  const allowed = await runCupCli({
-    cup,
+  const allowed = await runGrantboundCli({
+    grantbound,
     argv: [
       '--subject', john.id, 'tools', 'call', 'mail.send',
       '--args', '{"body":"Hi"}', '--confirm', '--idempotency-key', 'mail-1',
@@ -72,11 +72,11 @@ test('CLI confirms and executes an allowed tool', async () => {
 
 test('CLI prints usage for unknown commands', async () => {
   const output: string[] = [];
-  const result = await runCupCli({
-    cup: new CapabilityUI(),
+  const result = await runGrantboundCli({
+    grantbound: new Grantbound(),
     argv: ['not-a-command'],
     write: text => { output.push(text); },
   });
   assert.equal(result.exitCode, 2);
-  assert.match(output.join(''), /Usage: cup/);
+  assert.match(output.join(''), /Usage: grantbound/);
 });

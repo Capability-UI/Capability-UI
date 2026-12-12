@@ -10,17 +10,17 @@ import TabItem from '@theme/TabItem';
 
 # Execute a capability
 
-A capability is a typed action with metadata that tells clients what it accepts and what it may do. The handler is the host application service. CUP wraps the handler with validation and authorization. After registration, clients invoke it with `tools/call`.
+A capability is a typed action with metadata that tells clients what it accepts and what it may do. The handler is the host application service. Grantbound wraps the handler with validation and authorization. After registration, clients invoke it with `tools/call`.
 
 ## Define the action
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-import { CapabilityUI, defineCapability, subject } from '@capability-ui/core';
+import { Grantbound, defineCapability, subject } from '@grantbound/core';
 
-const cup = new CapabilityUI();
+const grantbound = new Grantbound();
 const owner = subject('user:john', { role: 'owner', workspace: 'acme' });
 
 const createTask = defineCapability({
@@ -49,8 +49,8 @@ const createTask = defineCapability({
   },
 });
 
-cup.register(createTask);
-cup.policy.allow({
+grantbound.register(createTask);
+grantbound.policy.allow({
   id: 'owner-create-task',
   principal: { id: owner.id },
   operation: 'execute',
@@ -83,7 +83,7 @@ cup.policy.allow({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:john \
+grantbound --host ./dist/setup.js --subject user:john \
   --goal "create a task" --context '{"workspace":"acme"}' \
   tools list
 ```
@@ -93,14 +93,14 @@ cup --host ./dist/setup.js --subject user:john \
 
 ## Prepare and show a preview
 
-CUP `prepare()` is the host preview. MCP `tools/call` without confirmation is the same check: schema, policy, then `CONFIRMATION_REQUIRED` instead of a side effect.
+Grantbound `prepare()` is the host preview. MCP `tools/call` without confirmation is the same check: schema, policy, then `CONFIRMATION_REQUIRED` instead of a side effect.
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
 const input = { title: 'Review renewal terms', workspace: 'acme' };
-const prepared = await cup.prepare({
+const prepared = await grantbound.prepare({
   subject: owner,
   capability: createTask.id,
   input,
@@ -138,7 +138,7 @@ Expected receipt: `status: denied`, `reasonCode: CONFIRMATION_REQUIRED`.
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:john \
+grantbound --host ./dist/setup.js --subject user:john \
   --purpose task-capture --context '{"workspace":"acme"}' \
   tools call tasks.create \
   --args '{"title":"Review renewal terms","workspace":"acme"}'
@@ -152,10 +152,10 @@ cup --host ./dist/setup.js --subject user:john \
 ## Confirm and execute
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const receipt = await cup.execute({
+const receipt = await grantbound.execute({
   subject: owner,
   capability: createTask.id,
   input,
@@ -197,7 +197,7 @@ else console.error(receipt.decision.reasonCode);
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:john \
+grantbound --host ./dist/setup.js --subject user:john \
   --purpose task-capture --context '{"workspace":"acme"}' \
   tools call tasks.create \
   --args '{"title":"Review renewal terms","workspace":"acme"}' \

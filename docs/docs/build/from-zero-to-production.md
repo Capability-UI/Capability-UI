@@ -2,7 +2,7 @@
 id: from-zero-to-production
 title: From zero to production
 sidebar_label: From zero to production
-description: Build a CUP-governed system from one owner and one resource, then grow it through MCP, hardcoded host contracts, or the CLI.
+description: Build a Grantbound-governed system from one owner and one resource, then grow it through MCP, hardcoded host contracts, or the CLI.
 ---
 
 import Tabs from '@theme/Tabs';
@@ -10,17 +10,17 @@ import TabItem from '@theme/TabItem';
 
 # From zero to production
 
-A CUP system starts closed. The first useful state is one verified owner, one resource, and every operation allowed for that owner. From there the system grows because principals take actions, not because an engineer keeps editing policy files.
+A Grantbound system starts closed. The first useful state is one verified owner, one resource, and every operation allowed for that owner. From there the system grows because principals take actions, not because an engineer keeps editing policy files.
 
 This page has three paths after the same Stage 1 bootstrap:
 
 | Path | Who is acting | What later stages look like |
 |---|---|---|
 | [Path A: MCP conversations](#path-a-grow-the-system-through-mcp) | An external agent connected as a principal | User messages, MCP tool calls, and tool responses |
-| [Path B: Host contracts in code](#path-b-hardcode-contracts-in-application-code) | Your application | TypeScript calls to `cup.policy`, `cup.delegate`, `cup.execute` |
-| [Path C: CLI](#path-c-grow-the-system-through-the-cli) | A person or script using `cup` | The same MCP methods as Path A, typed as shell commands |
+| [Path B: Host contracts in code](#path-b-hardcode-contracts-in-application-code) | Your application | TypeScript calls to `grantbound.policy`, `grantbound.delegate`, `grantbound.execute` |
+| [Path C: CLI](#path-c-grow-the-system-through-the-cli) | A person or script using `grantbound` | The same MCP methods as Path A, typed as shell commands |
 
-Path A is the production shape most teams should study first. After Stage 1, people and agents should not import `@capability-ui/core` to grow the workspace. They should ask, discover, and act through MCP. Path C is the same contract for terminals and scripts. Path B shows how a host can hardcode the same contracts in application code when an agent or CLI is not in the loop. CUP stays behind the server and decides allow or deny.
+Path A is the production shape most teams should study first. After Stage 1, people and agents should not import `@grantbound/core` to grow the workspace. They should ask, discover, and act through MCP. Path C is the same contract for terminals and scripts. Path B shows how a host can hardcode the same contracts in application code when an agent or CLI is not in the loop. Grantbound stays behind the server and decides allow or deny.
 
 ---
 
@@ -31,15 +31,15 @@ The host writes this once. It creates the initial owner `admin`, registers the w
 ```ts
 // setup.ts
 import {
-  createCupCli,
+  createGrantboundCli,
   createMCPServer,
   defineCapability,
   denyByDefault,
   subject,
   type Resource,
-} from '@capability-ui/core';
+} from '@grantbound/core';
 
-const cup = denyByDefault();
+const grantbound = denyByDefault();
 
 const admin = subject('user:admin', {
   role: 'owner',
@@ -64,13 +64,13 @@ const workspace: Resource = {
     { id: 'workspace.registry', name: 'Acme Workspace', owner: admin.id },
   ],
 };
-cup.register(workspace);
+grantbound.register(workspace);
 
 for (const operation of [
   'discover', 'inspect', 'read', 'create', 'update',
   'delete', 'move', 'execute', 'share', 'delegate',
 ] as const) {
-  cup.policy.allow({
+  grantbound.policy.allow({
     id: `admin-${operation}-registry`,
     principal: { id: admin.id },
     operation,
@@ -83,15 +83,15 @@ function registerOwnerCapability(
   config: Parameters<typeof defineCapability>[0],
 ) {
   const capability = defineCapability(config);
-  cup.register(capability);
-  cup.policy.allow({
+  grantbound.register(capability);
+  grantbound.policy.allow({
     id: `admin-execute-${capability.id}`,
     principal: { id: admin.id },
     operation: capability.operation,
     resource: { id: capability.id },
     priority: 100,
   });
-  cup.policy.allow({
+  grantbound.policy.allow({
     id: `admin-delegate-${capability.id}`,
     principal: { id: admin.id },
     operation: 'delegate',
@@ -117,13 +117,13 @@ registerOwnerCapability({
     },
   },
   outputSchema: { type: 'object' },
-  sideEffects: ['Registers a new CUP resource'],
+  sideEffects: ['Registers a new Grantbound resource'],
   risk: 'medium',
   confirmation: 'explicit',
   idempotency: 'supported',
   reversibility: 'reversible',
   handler: async (input) => {
-    // Host writes the row and calls cup.register() with a real adapter.
+    // Host writes the row and calls grantbound.register() with a real adapter.
     return { created: true, ...(input as object) };
   },
 });
@@ -178,7 +178,7 @@ registerOwnerCapability({
   idempotency: 'required',
   reversibility: 'reversible',
   handler: async (input) => {
-    // Host maps this input onto cup.policy.allow(...) or a SQL insert.
+    // Host maps this input onto grantbound.policy.allow(...) or a SQL insert.
     return { allowed: true, ...(input as object) };
   },
 });
@@ -279,7 +279,7 @@ registerOwnerCapability({
 
 const server = createMCPServer({
   name: 'acme-workspace',
-  cup,
+  grantbound,
   authenticate: (request) => {
     const subjectId = String(request.params?.subjectId ?? admin.id);
     const type = subjectId.startsWith('agent:') ? 'agent' : 'user';
@@ -287,9 +287,9 @@ const server = createMCPServer({
   },
 });
 
-const cli = createCupCli({ cup, name: 'acme-workspace' });
+const cli = createGrantboundCli({ grantbound, name: 'acme-workspace' });
 
-export { cup, admin, server, cli };
+export { grantbound, admin, server, cli };
 ```
 
 Admin can discover, read, and change the registry. The MCP server and CLI are live. No other principal exists yet. From here, choose a path.
@@ -298,13 +298,13 @@ Admin can discover, read, and change the registry. The MCP server and CLI are li
 
 ## Path A: Grow the system through MCP
 
-After Stage 1, Path A never shows CUP library code. An agent connects as a principal. The user speaks in ordinary language. The agent only uses MCP methods: `initialize`, `tools/list`, `tools/call`, `resources/list`, and `resources/read`. CUP evaluates each call against the current subject and policy.
+After Stage 1, Path A never shows Grantbound library code. An agent connects as a principal. The user speaks in ordinary language. The agent only uses MCP methods: `initialize`, `tools/list`, `tools/call`, `resources/list`, and `resources/read`. Grantbound evaluates each call against the current subject and policy.
 
 Transcripts below use three voices:
 
 - **User** is a person talking to their agent.
 - **Agent tool call** is the MCP JSON-RPC request.
-- **Tool response** is what the CUP MCP server returns.
+- **Tool response** is what the Grantbound MCP server returns.
 
 ### Stage 2: Admin's agent extends the workspace
 
@@ -372,7 +372,7 @@ Admin's assistant connects as `user:admin`. It can see every owner tool because 
 }
 ```
 
-The first mutating call is denied until Admin confirms the exact input. CUP does not treat the MCP request itself as consent.
+The first mutating call is denied until Admin confirms the exact input. Grantbound does not treat the MCP request itself as consent.
 
 **Agent tool call** `tools/call` `workspace.addResource`
 
@@ -410,7 +410,7 @@ The first mutating call is denied until Admin confirms the exact input. CUP does
 }
 ```
 
-**Agent:** Creating `crm.contacts` will register a new CUP resource. Approve that exact change?
+**Agent:** Creating `crm.contacts` will register a new Grantbound resource. Approve that exact change?
 
 **User (Admin):** Approved.
 
@@ -627,7 +627,7 @@ Bob does not see `workspace.registry`. Discovery never leaked it.
   "method": "resources/read",
   "params": {
     "subjectId": "user:bob",
-    "uri": "cup://crm.contacts",
+    "uri": "grantbound://crm.contacts",
     "context": { "workspaceId": "acme", "purpose": "contact_lookup" }
   }
 }
@@ -677,7 +677,7 @@ Bob does not see `workspace.registry`. Discovery never leaked it.
 }
 ```
 
-**Agent:** I do not have a create-resource tool in this session. I can try the owner tool by name, but CUP should still deny it.
+**Agent:** I do not have a create-resource tool in this session. I can try the owner tool by name, but Grantbound should still deny it.
 
 **Agent tool call** `tools/call` `workspace.addResource`
 
@@ -800,7 +800,7 @@ Bob does not see `workspace.registry`. Discovery never leaked it.
 }
 ```
 
-**Agent:** Carol can read contacts until that expiry. After it, CUP denies the same read without another code change.
+**Agent:** Carol can read contacts until that expiry. After it, Grantbound denies the same read without another code change.
 
 ### Stage 6: Admin delegates a short setup job, then revokes it
 
@@ -1018,7 +1018,7 @@ Carol's assistant tries the same read Bob used.
   "method": "resources/read",
   "params": {
     "subjectId": "user:carol",
-    "uri": "cup://crm.contacts",
+    "uri": "grantbound://crm.contacts",
     "context": { "workspaceId": "acme" }
   }
 }
@@ -1032,7 +1032,7 @@ Carol's assistant tries the same read Bob used.
   "id": 19,
   "error": {
     "code": -32000,
-    "message": "CUP_NOT_AUTHORIZED:EXPLICIT_DENY"
+    "message": "GB_NOT_AUTHORIZED:EXPLICIT_DENY"
   }
 }
 ```
@@ -1041,14 +1041,14 @@ Carol's assistant tries the same read Bob used.
 
 ### Stage 9: Same MCP path against production SQL
 
-Operators still do not write CUP TypeScript to grow the workspace. They connect the Stage 1 server to PostgreSQL, load the snapshot, and keep using the same MCP methods. The conversation in Stages 2 through 8 does not change.
+Operators still do not write Grantbound TypeScript to grow the workspace. They connect the Stage 1 server to PostgreSQL, load the snapshot, and keep using the same MCP methods. The conversation in Stages 2 through 8 does not change.
 
 What changes is the host behind `createMCPServer`:
 
-- `CUP_POSTGRES_SCHEMA` creates subjects, resources, capabilities, policies, grants, prepared actions, and receipts.
+- `GRANTBOUND_POSTGRES_SCHEMA` creates subjects, resources, capabilities, policies, grants, prepared actions, and receipts.
 - Resource and policy rows become the Stage 1 snapshot on process start.
 - `workspace.allowPolicy` and `workspace.addResource` write SQL, then the runtime reloads or applies the change.
-- Receipts land in `cup_receipts` instead of memory.
+- Receipts land in `gb_receipts` instead of memory.
 
 Bob, Carol, and the setup bot still only speak MCP. Fail-closed behavior is the same: no matching allow is a deny, an explicit deny wins, and a revoked grant cannot be reused.
 
@@ -1056,7 +1056,7 @@ Bob, Carol, and the setup bot still only speak MCP. Fail-closed behavior is the 
 
 ## Path B: Hardcode contracts in application code
 
-Use this path when you are embedding CUP inside application code and want the same stages as typed TypeScript contracts. Path A is the same story over MCP. Path C is the same story over the CLI.
+Use this path when you are embedding Grantbound inside application code and want the same stages as typed TypeScript contracts. Path A is the same story over MCP. Path C is the same story over the CLI.
 
 ### Stage 2: Register MCP and owner tools in process
 
@@ -1065,10 +1065,10 @@ If you did not use the Stage 1 bootstrap above, you can register the same capabi
 Delegation from Admin to a setup agent is a host call:
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const grant = await cup.delegate({
+const grant = await grantbound.delegate({
   from: admin,
   to: subject('agent:setup-bot'),
   capability: 'workspace.addResource',
@@ -1105,7 +1105,7 @@ const grant = await cup.delegate({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.delegate \
   --args '{"to":"agent:setup-bot","capability":"workspace.addResource","operations":["execute"],"purpose":"initial-workspace-setup","expiresInMs":3600000}' \
   --confirm
@@ -1117,17 +1117,17 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 3: Admin writes Bob's policies in process
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'bob-discover-contacts',
   principal: { id: 'user:bob' },
   operation: 'discover',
   resource: { id: 'crm.contacts' },
   priority: 50,
 });
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'bob-read-contacts',
   principal: { id: 'user:bob' },
   operation: 'read',
@@ -1167,7 +1167,7 @@ cup.policy.allow({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"bob-read-contacts","principalId":"user:bob","operation":"read","resourceId":"crm.contacts","priority":50,"scope":{"workspaceId":"acme"},"redactFields":["phone","personalEmail"]}' \
   --confirm
@@ -1179,11 +1179,11 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 4: Bob is denied until those policies exist
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
 const bob = subject('user:bob', { role: 'member', workspaceId: 'acme' });
-const before = await cup.authorize({
+const before = await grantbound.authorize({
   subject: bob,
   operation: 'discover',
   resource: { id: 'workspace.registry' },
@@ -1209,7 +1209,7 @@ Bob's list does not include `workspace.registry`.
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:bob resources list
+grantbound --host ./dist/setup.js --subject user:bob resources list
 ```
 
 </TabItem>
@@ -1218,10 +1218,10 @@ cup --host ./dist/setup.js --subject user:bob resources list
 ### Stage 5: Time-limited contractor access
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-cup.policy.allow({
+grantbound.policy.allow({
   id: 'carol-read-contacts-limited',
   principal: { id: 'user:carol' },
   operation: 'read',
@@ -1264,7 +1264,7 @@ cup.policy.allow({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"carol-read-contacts-limited","principalId":"user:carol","operation":"read","resourceId":"crm.contacts","priority":30,"scope":{"workspaceId":"acme"},"expiresAt":"2026-10-03T16:00:00Z","redactFields":["phone","personalEmail","internalNotes"]}' \
   --confirm
@@ -1276,16 +1276,16 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 6: Prepare, confirm, execute
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const prepared = await cup.prepare({
+const prepared = await grantbound.prepare({
   subject: admin,
   capability: 'workspace.addResource',
   input: { resourceId: 'projects.board', name: 'Projects Board', sensitivity: 'internal' },
   context: {},
 });
-const receipt = await cup.execute({
+const receipt = await grantbound.execute({
   ...prepared.request,
   confirmation: { inputHash: prepared.inputHash, confirmedBy: admin.id },
   idempotencyKey: 'add-projects-board-v1',
@@ -1319,7 +1319,7 @@ const receipt = await cup.execute({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.addResource \
   --args '{"resourceId":"projects.board","name":"Projects Board","sensitivity":"internal"}' \
   --confirm --idempotency-key add-projects-board-v1
@@ -1331,10 +1331,10 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 7: Query receipts
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-const receipts = cup.receipts.find?.({ capability: 'workspace.addResource' }) ?? [];
+const receipts = grantbound.receipts.find?.({ capability: 'workspace.addResource' }) ?? [];
 ```
 
 </TabItem>
@@ -1357,7 +1357,7 @@ const receipts = cup.receipts.find?.({ capability: 'workspace.addResource' }) ??
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.queryReceipts \
   --args '{"capability":"workspace.addResource"}'
 ```
@@ -1368,10 +1368,10 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 8: Explicit deny
 
 <Tabs groupId="surface">
-<TabItem value="cup" label="CUP">
+<TabItem value="grantbound" label="Grantbound">
 
 ```ts
-cup.policy.deny({
+grantbound.policy.deny({
   id: 'carol-revoked',
   principal: { id: 'user:carol' },
   operation: 'read',
@@ -1407,7 +1407,7 @@ cup.policy.deny({
 <TabItem value="cli" label="CLI">
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.denyPolicy \
   --args '{"id":"carol-revoked","principalId":"user:carol","operation":"read","resourceId":"crm.contacts","priority":200}' \
   --confirm
@@ -1419,15 +1419,15 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 9: PostgreSQL snapshot
 
 ```ts
-import { CapabilityUI, CUP_POSTGRES_SCHEMA, PostgresPersistence } from '@capability-ui/core';
+import { Grantbound, GRANTBOUND_POSTGRES_SCHEMA, PostgresPersistence } from '@grantbound/core';
 
 const store = new PostgresPersistence(db);
-await db.query(CUP_POSTGRES_SCHEMA);
-const cup = new CapabilityUI();
-for (const resource of await store.resources()) cup.register(resource);
+await db.query(GRANTBOUND_POSTGRES_SCHEMA);
+const grantbound = new Grantbound();
+for (const resource of await store.resources()) grantbound.register(resource);
 for (const policy of await store.policies()) {
   const { effect, ...input } = policy;
-  effect === 'allow' ? cup.policy.allow(input) : cup.policy.deny(input);
+  effect === 'allow' ? grantbound.policy.allow(input) : grantbound.policy.deny(input);
 }
 ```
 
@@ -1435,7 +1435,7 @@ for (const policy of await store.policies()) {
 
 ## Path C: Grow the system through the CLI
 
-Path C is Path A with a keyboard. After Stage 1, there is still no CUP TypeScript in the operator's hands. `cup` loads `setup.js`, sets `--subject`, and issues the same MCP methods. See [CUP CLI](../runtimes/cli.md) for flags.
+Path C is Path A with a keyboard. After Stage 1, there is still no Grantbound TypeScript in the operator's hands. `grantbound` loads `setup.js`, sets `--subject`, and issues the same MCP methods. See [Grantbound CLI](../runtimes/cli.md) for flags.
 
 Run every command from the directory that compiled Stage 1:
 
@@ -1448,8 +1448,8 @@ The examples pass `--host` explicitly.
 ### Stage 2: Admin extends the workspace
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin init
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin init
+grantbound --host ./dist/setup.js --subject user:admin \
   --purpose initial-workspace-setup --goal "create crm and invite bob" \
   tools list
 ```
@@ -1457,20 +1457,20 @@ cup --host ./dist/setup.js --subject user:admin \
 `tools list` returns Admin's owner tools. The first mutating call is denied until `--confirm` binds the argument hash.
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.addResource \
   --args '{"resourceId":"crm.contacts","name":"CRM Contacts","sensitivity":"confidential"}' \
   --purpose initial-workspace-setup
 # status: denied, reasonCode: CONFIRMATION_REQUIRED
 
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.addResource \
   --args '{"resourceId":"crm.contacts","name":"CRM Contacts","sensitivity":"confidential"}' \
   --purpose initial-workspace-setup \
   --confirm --idempotency-key add-crm-contacts-v1
 # status: succeeded
 
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.addPrincipal \
   --args '{"principalId":"user:bob","role":"member"}' \
   --confirm --idempotency-key add-user-bob-v1
@@ -1480,12 +1480,12 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 3: Admin grants Bob a narrow view
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"bob-discover-contacts","principalId":"user:bob","operation":"discover","resourceId":"crm.contacts","priority":50}' \
   --confirm --idempotency-key policy-bob-discover-v1
 
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"bob-read-contacts","principalId":"user:bob","operation":"read","resourceId":"crm.contacts","priority":50,"scope":{"workspaceId":"acme"},"redactFields":["phone","personalEmail"]}' \
   --confirm --idempotency-key policy-bob-read-v1
@@ -1494,20 +1494,20 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 4: Bob is allowed to read and denied to create
 
 ```bash
-cup --host ./dist/setup.js --subject user:bob \
+grantbound --host ./dist/setup.js --subject user:bob \
   --context '{"workspaceId":"acme"}' --purpose contact_lookup \
   resources list
 # resources: [crm.contacts]
 
-cup --host ./dist/setup.js --subject user:bob \
+grantbound --host ./dist/setup.js --subject user:bob \
   --context '{"workspaceId":"acme"}' --purpose contact_lookup \
-  resources read cup://crm.contacts
+  resources read grantbound://crm.contacts
 # items omit phone and personalEmail
 
-cup --host ./dist/setup.js --subject user:bob tools list
+grantbound --host ./dist/setup.js --subject user:bob tools list
 # tools: []
 
-cup --host ./dist/setup.js --subject user:bob \
+grantbound --host ./dist/setup.js --subject user:bob \
   tools call workspace.addResource \
   --args '{"resourceId":"crm.leads","name":"Leads","sensitivity":"confidential"}'
 # status: denied, reasonCode: NO_MATCHING_ALLOW
@@ -1516,12 +1516,12 @@ cup --host ./dist/setup.js --subject user:bob \
 ### Stage 5: Admin adds Carol with a time box
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.addPrincipal \
   --args '{"principalId":"user:carol","role":"readonly"}' \
   --confirm --idempotency-key add-user-carol-v1
 
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"carol-read-contacts-limited","principalId":"user:carol","operation":"read","resourceId":"crm.contacts","priority":30,"scope":{"workspaceId":"acme"},"expiresAt":"2026-10-03T16:00:00Z","redactFields":["phone","personalEmail","internalNotes"]}' \
   --confirm --idempotency-key policy-carol-read-v1
@@ -1530,19 +1530,19 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 6: Delegate, act as the bot, revoke
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.delegate \
   --args '{"to":"agent:setup-bot","capability":"workspace.addResource","operations":["execute"],"purpose":"add-projects-resource","expiresInMs":300000}' \
   --confirm
 
-cup --host ./dist/setup.js --subject agent:setup-bot \
+grantbound --host ./dist/setup.js --subject agent:setup-bot \
   tools call workspace.addResource \
   --args '{"resourceId":"projects.board","name":"Projects Board","sensitivity":"internal"}' \
   --purpose add-projects-resource \
   --confirm --idempotency-key add-projects-board-v1 \
   --delegation '{"id":"grant-setup-1","from":{"id":"user:admin"},"to":{"id":"agent:setup-bot"},"capability":"workspace.addResource","operations":["execute"],"purpose":"add-projects-resource","expiresAt":"2030-01-01T00:00:00Z"}'
 
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.revokeGrant \
   --args '{"grantId":"grant-setup-1"}'
 ```
@@ -1550,7 +1550,7 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 7: Query receipts
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.queryReceipts \
   --args '{"capability":"workspace.addResource"}'
 ```
@@ -1558,35 +1558,35 @@ cup --host ./dist/setup.js --subject user:admin \
 ### Stage 8: Revoke Carol, then she is denied
 
 ```bash
-cup --host ./dist/setup.js --subject user:admin \
+grantbound --host ./dist/setup.js --subject user:admin \
   tools call workspace.denyPolicy \
   --args '{"id":"carol-revoked","principalId":"user:carol","operation":"read","resourceId":"crm.contacts","priority":200}' \
   --confirm --idempotency-key deny-carol-read-v1
 
-cup --host ./dist/setup.js --subject user:carol \
+grantbound --host ./dist/setup.js --subject user:carol \
   --context '{"workspaceId":"acme"}' \
-  resources read cup://crm.contacts
-# error: CUP_NOT_AUTHORIZED:EXPLICIT_DENY
+  resources read grantbound://crm.contacts
+# error: GB_NOT_AUTHORIZED:EXPLICIT_DENY
 ```
 
 ### Stage 9: Same CLI against production SQL
 
-Point `--host` at a module that loads `PostgresPersistence` and still exports `{ cup }`. The commands in Stages 2 through 8 do not change.
+Point `--host` at a module that loads `PostgresPersistence` and still exports `{ grantbound }`. The commands in Stages 2 through 8 do not change.
 
 ---
 
 ## What all three paths prove
 
-| CUP concept | Path A (MCP) | Path B (code) | Path C (CLI) |
+| Grantbound concept | Path A (MCP) | Path B (code) | Path C (CLI) |
 |---|---|---|---|
-| Deny by default | Bob's empty `tools/list` | Stage 4 `NO_MATCHING_ALLOW` | `cup --subject user:bob tools list` |
+| Deny by default | Bob's empty `tools/list` | Stage 4 `NO_MATCHING_ALLOW` | `grantbound --subject user:bob tools list` |
 | Discover is not read | Bob lists, then reads | Separate `discover` and `read` policies | `resources list` then `resources read` |
 | Execute is a third decision | Forged `tools/call` | Missing execute policy | `tools call workspace.addResource` |
 | Confirmation | First add-resource denial | `prepare` then `execute` | call without `--confirm`, then with it |
-| Delegation | Setup bot, then revoke | `cup.delegate` / `revokeGrant` | `workspace.delegate` then `revokeGrant` |
+| Delegation | Setup bot, then revoke | `grantbound.delegate` / `revokeGrant` | `workspace.delegate` then `revokeGrant` |
 | Redaction | Bob's read omits phone | `redact` obligations | `resources read` as Bob |
 | Revocation | Carol's `EXPLICIT_DENY` | Higher-priority deny | Carol's `resources read` |
-| Receipts | `workspace.queryReceipts` | `cup.receipts.find` | same tool via CLI |
-| SQL | Same MCP calls, durable store | `PostgresPersistence` | Same `cup` commands, new `--host` |
+| Receipts | `workspace.queryReceipts` | `grantbound.receipts.find` | same tool via CLI |
+| SQL | Same MCP calls, durable store | `PostgresPersistence` | Same `grantbound` commands, new `--host` |
 
-The host writes Stage 1. After that, production growth is a series of authorized actions. MCP and the CLI are wires. CUP is the decision.
+The host writes Stage 1. After that, production growth is a series of authorized actions. MCP and the CLI are wires. Grantbound is the decision.

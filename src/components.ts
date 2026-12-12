@@ -10,7 +10,7 @@ import type {
   ResourceRef,
   Subject,
 } from './runtime.js';
-import { CapabilityUI, PolicyStore } from './runtime.js';
+import { Grantbound, PolicyStore } from './runtime.js';
 import type { ResourceRegistry } from './adapters.js';
 
 export class CapabilityRegistry implements ResourceRegistry {
@@ -38,8 +38,8 @@ export class PolicyEngine {
 }
 
 export class Projector {
-  constructor(private readonly cup: CapabilityUI) {}
-  project(request: { subject: Subject; goal?: string; context: Record<string, unknown> }): Promise<AuthorizedView> { return this.cup.project(request); }
+  constructor(private readonly grantbound: Grantbound) {}
+  project(request: { subject: Subject; goal?: string; context: Record<string, unknown> }): Promise<AuthorizedView> { return this.grantbound.project(request); }
   buildActionSchema(capability: Capability): Record<string, unknown> { return { id: capability.id, operation: capability.operation, inputSchema: capability.inputSchema, outputSchema: capability.outputSchema, risk: capability.risk, sideEffects: capability.sideEffects, confirmation: capability.confirmation, reversibility: capability.reversibility }; }
   /** Applies field-level redaction from a decision's redact obligations to a data payload. */
   redact(data: unknown, decision: Decision): unknown {
@@ -65,16 +65,16 @@ function redactFields(value: unknown, paths: string[]): unknown {
 }
 
 export class Executor {
-  constructor(private readonly cup: CapabilityUI) {}
-  prepare(request: { subject: Subject; capability: string; input: unknown; scope?: Record<string, unknown>; purpose?: string; context: Record<string, unknown> }) { return this.cup.prepare(request); }
-  execute(request: ExecutionRequest) { return this.cup.execute(request); }
-  async executePrepared(prepared: Awaited<ReturnType<CapabilityUI['prepare']>>, confirmation?: { inputHash: string; confirmedBy: string }) {
-    return this.cup.execute({ ...prepared.request, confirmation });
+  constructor(private readonly grantbound: Grantbound) {}
+  prepare(request: { subject: Subject; capability: string; input: unknown; scope?: Record<string, unknown>; purpose?: string; context: Record<string, unknown> }) { return this.grantbound.prepare(request); }
+  execute(request: ExecutionRequest) { return this.grantbound.execute(request); }
+  async executePrepared(prepared: Awaited<ReturnType<Grantbound['prepare']>>, confirmation?: { inputHash: string; confirmedBy: string }) {
+    return this.grantbound.execute({ ...prepared.request, confirmation });
   }
 }
 
-export function createComponents(cup: CapabilityUI) {
-  return { registry: new CapabilityRegistry(), policy: new PolicyEngine(cup.policy), projector: new Projector(cup), executor: new Executor(cup) };
+export function createComponents(grantbound: Grantbound) {
+  return { registry: new CapabilityRegistry(), policy: new PolicyEngine(grantbound.policy), projector: new Projector(grantbound), executor: new Executor(grantbound) };
 }
 
 function validateShape(value: unknown, schema: Record<string, unknown>, path = '$'): string[] {

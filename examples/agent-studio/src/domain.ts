@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { defineCapability, denyByDefault, redact, subject, type Resource } from '@capability-ui/core';
+import { defineCapability, denyByDefault, redact, subject, type Resource } from '@grantbound/core';
 import { allowDataRead, allowExecute } from '../../shared/policy.ts';
 import { seedAccessModel } from '../../shared/access-model.ts';
 import { ExampleSqlite, sqliteFile } from '../../shared/sqlite.ts';
@@ -68,7 +68,7 @@ function ensurePurchaseOrderReason(database: ExampleSqlite): void {
 }
 
 export async function createAgentStudio(options: { databaseFile?: string } = {}): Promise<ExampleApp> {
-  const cup = denyByDefault();
+  const grantbound = denyByDefault();
   const nia = subject('user:nia', { role: 'ops_lead', workspaceId: 'harbor' });
   const ellis = subject('user:ellis', { role: 'buyer', workspaceId: 'harbor' });
   const agent = subject('agent:pydantic', { role: 'assistant', workspaceId: 'harbor', runtime: 'pydantic-ai' });
@@ -99,13 +99,13 @@ export async function createAgentStudio(options: { databaseFile?: string } = {})
       FROM purchase_orders ORDER BY created_at DESC
     `),
   };
-  cup.register(productResource);
-  cup.register(orderResource);
+  grantbound.register(productResource);
+  grantbound.register(orderResource);
   for (const principal of [nia, ellis, agent]) {
-    allowDataRead(cup, { id: `${principal.id}-products`, principal: { id: principal.id }, resourceId: productResource.id, priority: 10 });
-    allowDataRead(cup, { id: `${principal.id}-orders`, principal: { id: principal.id }, resourceId: orderResource.id, priority: 10 });
+    allowDataRead(grantbound, { id: `${principal.id}-products`, principal: { id: principal.id }, resourceId: productResource.id, priority: 10 });
+    allowDataRead(grantbound, { id: `${principal.id}-orders`, principal: { id: principal.id }, resourceId: orderResource.id, priority: 10 });
   }
-  cup.policy.allow({
+  grantbound.policy.allow({
     id: 'ellis-products-redact',
     principal: { id: ellis.id },
     operation: 'read',
@@ -114,7 +114,7 @@ export async function createAgentStudio(options: { databaseFile?: string } = {})
     obligations: [redact(['unitCost'])],
   });
 
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'inventory.adjust',
     operation: 'update',
     version: '1.0',
@@ -138,11 +138,11 @@ export async function createAgentStudio(options: { databaseFile?: string } = {})
         `INSERT INTO stock_moves (id, sku, delta, reason, created_at) VALUES (?, ?, ?, ?, ?)`,
         [`sm${Date.now()}`, value.sku, value.delta, value.reason, new Date().toISOString()],
       );
-      cup.publish({ resource: { id: productResource.id }, type: 'updated' });
+      grantbound.publish({ resource: { id: productResource.id }, type: 'updated' });
       return database.get(`SELECT sku, on_hand AS onHand FROM products WHERE sku = ?`, [value.sku]);
     },
   }));
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'inventory.draftPurchaseOrder',
     operation: 'create',
     version: '1.0',
@@ -172,11 +172,11 @@ export async function createAgentStudio(options: { databaseFile?: string } = {})
         `INSERT INTO purchase_orders (id, sku, quantity, status, requested_by, reason, created_at) VALUES (?, ?, ?, 'draft', ?, ?, ?)`,
         [id, value.sku, value.quantity, requestedBy, reason, new Date().toISOString()],
       );
-      cup.publish({ resource: { id: orderResource.id }, type: 'updated' });
+      grantbound.publish({ resource: { id: orderResource.id }, type: 'updated' });
       return { id };
     },
   }));
-  cup.register(defineCapability({
+  grantbound.register(defineCapability({
     id: 'inventory.submitPurchaseOrder',
     operation: 'execute',
     version: '1.0',
@@ -196,16 +196,16 @@ export async function createAgentStudio(options: { databaseFile?: string } = {})
     handler: async (input) => {
       const value = input as { orderId: string };
       database.run(`UPDATE purchase_orders SET status = 'submitted' WHERE id = ?`, [value.orderId]);
-      cup.publish({ resource: { id: orderResource.id }, type: 'updated' });
+      grantbound.publish({ resource: { id: orderResource.id }, type: 'updated' });
       return database.get(`SELECT * FROM purchase_orders WHERE id = ?`, [value.orderId]);
     },
   }));
   for (const principal of [nia, agent]) {
-    allowExecute(cup, { id: `${principal.id}-adjust`, principal: { id: principal.id }, resourceId: 'inventory.adjust', operation: 'update', priority: 20 });
-    allowExecute(cup, { id: `${principal.id}-draft`, principal: { id: principal.id }, resourceId: 'inventory.draftPurchaseOrder', operation: 'create', priority: 20 });
-    allowExecute(cup, { id: `${principal.id}-submit`, principal: { id: principal.id }, resourceId: 'inventory.submitPurchaseOrder', priority: 20 });
+    allowExecute(grantbound, { id: `${principal.id}-adjust`, principal: { id: principal.id }, resourceId: 'inventory.adjust', operation: 'update', priority: 20 });
+    allowExecute(grantbound, { id: `${principal.id}-draft`, principal: { id: principal.id }, resourceId: 'inventory.draftPurchaseOrder', operation: 'create', priority: 20 });
+    allowExecute(grantbound, { id: `${principal.id}-submit`, principal: { id: principal.id }, resourceId: 'inventory.submitPurchaseOrder', priority: 20 });
   }
-  allowExecute(cup, { id: 'ellis-draft', principal: { id: ellis.id }, resourceId: 'inventory.draftPurchaseOrder', operation: 'create', priority: 10 });
+  allowExecute(grantbound, { id: 'ellis-draft', principal: { id: ellis.id }, resourceId: 'inventory.draftPurchaseOrder', operation: 'create', priority: 10 });
 
   const catalog = {
     summary: 'Products are bin-level stock. Purchase orders and stock moves reference a SKU. Unit cost is stripped for buyers on inventory.products. Submit PO is an action on purchase_orders, ops lead and copilot only.',
@@ -244,7 +244,7 @@ export async function createAgentStudio(options: { databaseFile?: string } = {})
     product: 'Keel',
     title: 'Keel',
     subtitle: 'Harbor warehouse: bins, counts, and purchase orders.',
-    cup,
+    grantbound,
     database,
     defaultSubjectId: nia.id,
     catalog,
