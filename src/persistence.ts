@@ -26,7 +26,10 @@ function subjectRowFromActor(actor: Receipt['actor']): { id: string; type: strin
 export interface CupPersistence {
   policyVersion(): Promise<string>;
   resources(): Promise<Resource[]>;
+  saveResource?(resource: Resource): Promise<void>;
   policies(): Promise<Policy[]>;
+  savePolicy?(policy: Policy): Promise<void>;
+  deletePolicy?(policyId: string): Promise<void>;
   appendReceipt(receipt: Receipt): Promise<void>;
   receipts(query?: { actorId?: string; capability?: string; status?: Receipt['status'] }): Promise<Receipt[]>;
   scrubReceiptsForResource(resourceId: string): Promise<number>;
@@ -35,6 +38,7 @@ export interface CupPersistence {
   revokeGrant(grantId: string): Promise<void>;
   savePreparedAction(action: { requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string }): Promise<void>;
   preparedAction(requestId: string): Promise<{ requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string; consumedAt?: string } | undefined>;
+  consumePreparedAction?(requestId: string): Promise<void>;
 }
 
 export const CUP_POSTGRES_SCHEMA = /* sql */ `
@@ -438,6 +442,23 @@ export class SqliteCupPersistence implements CupPersistence {
     return result.rows.map(row => ({ id: row.id, type: row.resource_type, version: row.version, sensitivity: row.sensitivity, schema: parseJson(row.schema_json) as Resource['schema'], owner: row.owner_subject_id ?? undefined, metadata: parseJson(row.metadata) as Resource['metadata'] }));
   }
 
+  async saveResource(resource: Resource): Promise<void> {
+    await this.db.query(
+      `insert into cup_resources (id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata, active, updated_at)
+       values (?,?,?,?,?,?,?,1,datetime('now'))
+       on conflict(id) do update set
+         resource_type = excluded.resource_type,
+         version = excluded.version,
+         sensitivity = excluded.sensitivity,
+         schema_json = excluded.schema_json,
+         owner_subject_id = excluded.owner_subject_id,
+         metadata = excluded.metadata,
+         active = 1,
+         updated_at = datetime('now')`,
+      [resource.id, resource.type, resource.version, resource.sensitivity, JSON.stringify(resource.schema ?? {}), resource.owner ?? null, JSON.stringify(resource.metadata ?? {})],
+    );
+  }
+
   async policies(): Promise<Policy[]> {
     const now = new Date().toISOString();
     const result = await this.db.query<any>('select policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at from cup_policies where active = 1 and (expires_at is null or expires_at > ?) order by priority desc', [now]);
@@ -448,7 +469,7 @@ export class SqliteCupPersistence implements CupPersistence {
       operation: parseJson(row.operation) as Policy['operation'],
       resource: { id: row.resource_id },
       scope: row.scope ? (parseJson(row.scope) as Policy['scope']) : undefined,
-      conditions: [],
+      conditions: (row.conditions ? parseJson(row.conditions) : []) as Policy['conditions'],
       obligations: (row.obligations ? parseJson(row.obligations) : []) as Policy['obligations'],
       priority: Number(row.priority),
       expiresAt: row.expires_at ?? undefined,
@@ -456,6 +477,49 @@ export class SqliteCupPersistence implements CupPersistence {
         ? { startsAt: row.valid_during_starts_at ?? undefined, endsAt: row.valid_during_ends_at ?? undefined }
         : undefined,
     }));
+  }
+
+  async savePolicy(policy: Policy): Promise<void> {
+    const serializableConditions = (policy.conditions ?? []).filter(c => typeof c !== 'function');
+    await this.db.query(
+      `insert into cup_policies (id, policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at, active, updated_at)
+       values (?,?,?,?,?,?,?,?,?,?,?,?,?,1,datetime('now'))
+       on conflict(policy_key) do update set
+         effect = excluded.effect,
+         principal = excluded.principal,
+         operation = excluded.operation,
+         resource_id = excluded.resource_id,
+         scope = excluded.scope,
+         conditions = excluded.conditions,
+         obligations = excluded.obligations,
+         priority = excluded.priority,
+         expires_at = excluded.expires_at,
+         valid_during_starts_at = excluded.valid_during_starts_at,
+         valid_during_ends_at = excluded.valid_during_ends_at,
+         active = 1,
+         updated_at = datetime('now')`,
+      [
+        policy.id,
+        policy.id,
+        policy.effect,
+        JSON.stringify(policy.principal),
+        JSON.stringify(policy.operation),
+        policy.resource.id,
+        policy.scope ? JSON.stringify(policy.scope) : null,
+        JSON.stringify(serializableConditions),
+        JSON.stringify(policy.obligations ?? []),
+        policy.priority,
+        policy.expiresAt ?? null,
+        policy.validDuring?.startsAt ?? null,
+        policy.validDuring?.endsAt ?? null,
+      ],
+    );
+    await this.db.query('update cup_policy_revisions set version = version + 1, updated_at = datetime(\'now\') where singleton = 1');
+  }
+
+  async deletePolicy(policyId: string): Promise<void> {
+    await this.db.query('update cup_policies set active = 0, updated_at = datetime(\'now\') where policy_key = ?', [policyId]);
+    await this.db.query('update cup_policy_revisions set version = version + 1, updated_at = datetime(\'now\') where singleton = 1');
   }
 
   async appendReceipt(receipt: Receipt): Promise<void> {
@@ -534,6 +598,10 @@ export class SqliteCupPersistence implements CupPersistence {
     const result = await this.db.query<any>('select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from cup_prepared_actions where request_id = ?', [requestId]);
     const row = result.rows[0];
     return row ? { requestId: row.request_id, subjectId: row.subject_id, capabilityId: row.capability_id, inputHash: row.input_hash, input: parseJson(row.input_json), decision: parseJson(row.decision), policyVersion: row.policy_version, expiresAt: row.expires_at ?? undefined, consumedAt: row.consumed_at ?? undefined } : undefined;
+  }
+
+  async consumePreparedAction(requestId: string): Promise<void> {
+    await this.db.query('update cup_prepared_actions set consumed_at = ? where request_id = ? and consumed_at is null', [new Date().toISOString(), requestId]);
   }
 
   async scrubReceiptsForResource(resourceId: string): Promise<number> {
