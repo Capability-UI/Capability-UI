@@ -211,6 +211,28 @@ export function matchesResourcePattern(pattern: string, resourceId: string): boo
   return new RegExp(`^${escaped}$`).test(resourceId);
 }
 
+/**
+ * Returns true iff every resource id matched by `childPattern` is also matched by `parentPattern`.
+ * Prevents wildcard escalation (e.g. `workspace.*` -> `workspace.**` or `workspace.read` -> `workspace.*`).
+ */
+export function isPatternSubsetOf(parentPattern: string, childPattern: string): boolean {
+  if (parentPattern === childPattern || parentPattern === '**' || parentPattern === '*') return true;
+  if (childPattern === '**' || childPattern === '*') return false;
+  if (!parentPattern.includes('*')) return childPattern === parentPattern;
+  if (childPattern.includes('**') && !parentPattern.includes('**')) return false;
+  // Concrete resource id (no wildcards)
+  if (!childPattern.includes('*')) return matchesResourcePattern(parentPattern, childPattern);
+  // Both have wildcards: test concrete witnesses where `*` -> single segment and `**` -> multi-segment with `/`
+  const witnessSingle = childPattern.replace(/\*\*/g, 'seg').replace(/\*/g, 'seg');
+  const witnessMulti = childPattern.replace(/\*\*/g, 'a/b/c').replace(/\*/g, 'seg');
+  const witnessEmpty = childPattern.replace(/\*\*/g, '').replace(/\*/g, '');
+  return (
+    matchesResourcePattern(parentPattern, witnessSingle)
+    && matchesResourcePattern(parentPattern, witnessMulti)
+    && matchesResourcePattern(parentPattern, witnessEmpty)
+  );
+}
+
 function getByPath(root: unknown, path: string): unknown {
   const parts = path.split('.');
   let current: unknown = root;
@@ -239,7 +261,14 @@ export function evaluateDeclarativeCondition(condition: DeclarativeCondition, re
     case 'prefix': return typeof actual === 'string' && typeof condition.value === 'string' && actual.startsWith(condition.value);
     case 'in': return Array.isArray(condition.value) && condition.value.includes(actual);
     case 'not_in': return Array.isArray(condition.value) && !condition.value.includes(actual);
-    case 'regex': return typeof actual === 'string' && typeof condition.value === 'string' && new RegExp(condition.value).test(actual);
+    case 'regex': {
+      if (typeof actual !== 'string' || typeof condition.value !== 'string') return false;
+      try {
+        return new RegExp(condition.value).test(actual);
+      } catch {
+        return false;
+      }
+    }
     case 'lte': return typeof actual === 'number' && typeof condition.value === 'number' && actual <= condition.value;
     case 'gte': return typeof actual === 'number' && typeof condition.value === 'number' && actual >= condition.value;
     case 'contains':
@@ -442,7 +471,7 @@ export class PolicyStore {
 }
 
 const defaultApproverPolicy: ApproverPolicy = ({ subject, approver }) =>
-  approver.authenticated && (approver.id === subject.id || (subject.type === 'agent' && approver.type === 'user'));
+  approver.authenticated && ((approver.id === subject.id && approver.type === 'user') || (subject.type === 'agent' && approver.type === 'user'));
 
 export class Grantbound {
   readonly policy = new PolicyStore(); readonly receipts: ReceiptSink;
@@ -491,6 +520,14 @@ export class Grantbound {
     for (const listener of this.viewListeners) listener(event);
   }
 
+  private pruneExpiredActionTokens(): void {
+    if (this.actionTokens.size <= 512) return;
+    const nowMs = this.clock().getTime();
+    for (const [token, entry] of this.actionTokens) {
+      if (entry.expiresAt <= nowMs) this.actionTokens.delete(token);
+    }
+  }
+
   /** Subscribe to policy, delegation, and resource changes that invalidate cached AuthorizedViews. */
   subscribeView(callback: (event: ViewInvalidationEvent) => void): () => void {
     this.viewListeners.add(callback);
@@ -528,8 +565,7 @@ export class Grantbound {
   listResources(): Resource[] { return [...this.resources.values()]; }
   listCapabilities(): Capability[] { return [...this.capabilities.values()]; }
   listDelegations(subjectId?: string): DelegationGrant[] {
-    const now = this.clock();
-    return [...this.delegations.values()].filter(g => new Date(g.expiresAt) > now && (!subjectId || g.to.id === subjectId));
+    return [...this.delegations.values()].filter(g => this.isDelegationChainValid(g) && (!subjectId || g.to.id === subjectId));
   }
 
   /** Scrub stored receipts and cached idempotent results that reference a resource id. */
@@ -577,18 +613,36 @@ export class Grantbound {
   async simulate(request: AuthorizationRequest): Promise<{ decision: Decision; matchedPolicies: Policy[]; matchingDelegations: DelegationGrant[] }> {
     const decision = await this.authorize(request);
     const matchedPolicies = this.policy.matching(request);
-    const matchingDelegations = this.activeDelegationsFor(request.subject.id, request.resource.id, request.operation, request.purpose, request.scope);
+    const matchingDelegations = this.activeDelegationsFor(request.subject.id, request.resource.id, request.operation, request.purpose ?? request.context.purpose, request.scope);
     return { decision, matchedPolicies, matchingDelegations };
   }
 
-  private activeDelegationsFor(subjectId: string, resourceId: string, operation: Operation, purpose?: string, scope?: Scope): DelegationGrant[] {
+  /** Verify a grant and every ancestor in its parentGrantId chain are active (present & unexpired, acyclic). */
+  private isDelegationChainValid(grant: DelegationGrant): boolean {
     const now = this.clock();
+    const seen = new Set<string>();
+    let current: DelegationGrant | undefined = grant;
+    while (current) {
+      if (seen.has(current.id)) return false;
+      seen.add(current.id);
+      const stored = this.delegations.get(current.id);
+      if (!stored || stored !== current) return false;
+      if (new Date(current.expiresAt) <= now) return false;
+      if (!current.parentGrantId) break;
+      const parent = this.delegations.get(current.parentGrantId);
+      if (!parent || parent.to.id !== current.from.id) return false;
+      current = parent;
+    }
+    return true;
+  }
+
+  private activeDelegationsFor(subjectId: string, resourceId: string, operation: Operation, purpose?: string, scope?: Scope): DelegationGrant[] {
     return [...this.delegations.values()].filter(grant =>
       grant.to.id === subjectId
+      && this.isDelegationChainValid(grant)
       && matchesResourcePattern(grant.capability, resourceId)
       && grant.operations.includes(operation)
-      && new Date(grant.expiresAt) > now
-      && (!grant.purpose || !purpose || grant.purpose === purpose)
+      && (!grant.purpose || grant.purpose === purpose)
       && matchesScope(grant.scope, scope)
     );
   }
@@ -609,16 +663,18 @@ export class Grantbound {
 
   async discover(request: { subject: Subject; purpose?: string; context: RequestContext }): Promise<AuthorizedResource[]> {
     const output: AuthorizedResource[] = [];
+    const purpose = request.purpose ?? request.context.purpose;
     for (const resource of this.resources.values()) {
-      const d = await this.authorize({ subject: request.subject, operation: 'discover', resource, purpose: request.purpose, context: request.context });
+      const d = await this.authorize({ subject: request.subject, operation: 'discover', resource, purpose, context: request.context });
       const delegated = d.effect !== 'allow' && d.reasonCode === 'NO_MATCHING_ALLOW'
-        && this.activeDelegationsFor(request.subject.id, resource.id, 'discover', request.purpose).length > 0;
+        && this.activeDelegationsFor(request.subject.id, resource.id, 'discover', purpose).length > 0;
       if (d.effect === 'allow' || delegated) output.push({ ref: { id: resource.id, version: resource.version }, type: resource.type, visibility: 'listed', sensitivity: resource.sensitivity, description: resource.description, capabilities: [] });
     }
     return output;
   }
 
   async project(request: { subject: Subject; goal?: string; context: RequestContext }): Promise<AuthorizedView> {
+    this.pruneExpiredActionTokens();
     const resources: AuthorizedResource[] = []; const capabilities: AuthorizedCapability[] = [];
     for (const resource of this.resources.values()) {
       const discover = await this.authorize({ subject: request.subject, operation: 'discover', resource, purpose: request.context.purpose, context: request.context });
@@ -659,16 +715,17 @@ export class Grantbound {
 
   async read(request: { subject: Subject; resource: string; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; purpose?: string; delegation?: DelegationGrant; context: RequestContext }): Promise<{ items: unknown[]; receiptId: string; taintTags: string[] }> {
     const resource = this.resources.get(request.resource); if (!resource?.read) throw new Error('GB_RESOURCE_NOT_READABLE');
-    let decision = await this.authorize({ subject: request.subject, operation: 'read', resource, scope: request.scope, purpose: request.purpose, context: request.context });
+    const purpose = request.purpose ?? request.context.purpose;
+    let decision = await this.authorize({ subject: request.subject, operation: 'read', resource, scope: request.scope, purpose, context: request.context });
     let usedGrant: DelegationGrant | undefined;
     if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW') {
       if (request.delegation) {
         const g = request.delegation;
-        if (this.delegations.get(g.id) === g && g.to.id === request.subject.id && matchesResourcePattern(g.capability, resource.id) && g.operations.includes('read') && new Date(g.expiresAt) > this.clock() && (!g.purpose || g.purpose === request.purpose) && matchesScope(g.scope, request.scope)) {
+        if (this.isDelegationChainValid(g) && g.to.id === request.subject.id && matchesResourcePattern(g.capability, resource.id) && g.operations.includes('read') && (!g.purpose || g.purpose === purpose) && matchesScope(g.scope, request.scope)) {
           usedGrant = g;
         }
       } else {
-        usedGrant = this.activeDelegationsFor(request.subject.id, resource.id, 'read', request.purpose, request.scope)[0];
+        usedGrant = this.activeDelegationsFor(request.subject.id, resource.id, 'read', purpose, request.scope)[0];
       }
       if (usedGrant) {
         decision = { ...decision, effect: 'allow', reasonCode: 'DELEGATED_ALLOW', matchedPolicies: [`delegation:${usedGrant.id}`] };
@@ -700,9 +757,10 @@ export class Grantbound {
     const capability = this.capabilities.get(request.capability); if (!capability) throw new Error('GB_CAPABILITY_NOT_FOUND');
     const errors = validateSchema(request.input, capability.inputSchema); if (errors.length) throw new Error(`GB_INVALID_INPUT:${errors.join(';')}`);
     const operation = capability.operation;
-    let decision = await this.authorize({ ...request, operation, resource: capability, proposedInput: request.input });
+    const purpose = request.purpose ?? request.context.purpose;
+    let decision = await this.authorize({ ...request, purpose, operation, resource: capability, proposedInput: request.input });
     if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW') {
-      const grant = this.activeDelegationsFor(request.subject.id, capability.id, operation, request.purpose, request.scope)[0];
+      const grant = this.activeDelegationsFor(request.subject.id, capability.id, operation, purpose, request.scope)[0];
       if (grant) decision = { ...decision, effect: 'allow', reasonCode: 'DELEGATED_ALLOW', matchedPolicies: [`delegation:${grant.id}`] };
     }
     if (decision.effect !== 'allow') throw new Error(`GB_NOT_AUTHORIZED:${decision.reasonCode}`);
@@ -712,16 +770,48 @@ export class Grantbound {
       void this.persistence.savePreparedAction({ requestId: decision.requestId, subjectId: request.subject.id, capabilityId: capability.id, inputHash, input: request.input, decision, policyVersion: decision.policyVersion }).catch(() => {});
     }
     return {
-      request: { ...request, requestId: decision.requestId, operation, resource: capability },
+      request: { ...request, purpose, requestId: decision.requestId, operation, resource: capability },
       inputHash,
       preview: { capability: capability.id, input: request.input, sideEffects: capability.sideEffects, risk: capability.risk, uiHints: capability.uiHints },
       obligations: decision.obligations,
     };
   }
 
-  private async verifyConfirmation(confirmation: Confirmation | undefined, inputHash: string, request: ExecutionRequest, capability: Capability): Promise<boolean> {
+  private async verifyConfirmation(
+    confirmation: Confirmation | undefined,
+    inputHash: string,
+    request: ExecutionRequest,
+    capability: Capability,
+    decision: Decision,
+  ): Promise<boolean> {
     if (!confirmation || !hashesMatch(confirmation.inputHash, inputHash)) return false;
-    if (confirmation.confirmedBy === request.subject.id) return true;
+    const requiresHumanReview =
+      capability.confirmation === 'human_review'
+      || decision.obligations.some(
+        obligation => obligation.type === 'human_review' || (obligation.type === 'require_confirmation' && obligation.mode === 'human_review'),
+      );
+
+    if (requiresHumanReview) {
+      if (request.subject.type === 'user' && request.subject.authenticated && confirmation.confirmedBy === request.subject.id) {
+        return true;
+      }
+      if (
+        confirmation.approverSubject
+        && confirmation.approverSubject.id === confirmation.confirmedBy
+        && confirmation.approverSubject.authenticated
+        && confirmation.approverSubject.type === 'user'
+      ) {
+        return await this.approverPolicy({ subject: request.subject, approver: confirmation.approverSubject, capability, input: request.input });
+      }
+      return false;
+    }
+
+    // For preview/explicit confirmation: authenticated human users may confirm their own actions;
+    // agents/services must be approved through approverPolicy (by default requiring an authenticated user).
+    if (confirmation.confirmedBy === request.subject.id) {
+      if (request.subject.authenticated && request.subject.type === 'user') return true;
+      return await this.approverPolicy({ subject: request.subject, approver: request.subject, capability, input: request.input });
+    }
     if (confirmation.approverSubject && confirmation.approverSubject.id === confirmation.confirmedBy) {
       return await this.approverPolicy({ subject: request.subject, approver: confirmation.approverSubject, capability, input: request.input });
     }
@@ -733,11 +823,12 @@ export class Grantbound {
     const actor = receiptActor(request.subject);
     const onBehalfOf = request.onBehalfOf ?? request.context.onBehalfOf;
     const taint = request.context.taint;
+    const purpose = request.purpose ?? request.context.purpose;
     const inputHash = capability
       ? canonicalConfirmationHash({ capability: capability.id, operation: capability.operation, input: request.input, policyVersion: this.policy.version() }, this.confirmationKey)
       : canonicalConfirmationHash({ capability: request.capability, operation: request.operation ?? 'execute', input: request.input, policyVersion: this.policy.version() }, this.confirmationKey);
     if (!capability) {
-      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: request.capability, operation: request.operation ?? 'execute', inputHash, decision: await this.authorize({ ...request, operation: request.operation ?? 'execute', resource: { id: request.capability } }) }) };
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: request.capability, operation: request.operation ?? 'execute', inputHash, decision: await this.authorize({ ...request, purpose, operation: request.operation ?? 'execute', resource: { id: request.capability } }) }) };
     }
     const operation = capability.operation;
     const refs = resourceRefsFor(operation, capability.id, request.input);
@@ -754,27 +845,31 @@ export class Grantbound {
         return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_ACTION_TOKEN') }) };
       }
     }
-    if (request.idempotencyKey) {
-      const key = `${request.subject.id}:${capability.id}:${request.idempotencyKey}`;
-      const prior = this.idempotency.get(key);
-      if (prior) return prior;
-    }
     const delegated = !!request.delegation;
     if (delegated && !this.validDelegation(request.delegation!, request, capability)) {
       return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_DELEGATION') }) };
     }
-    if (request.requestId && this.prepared.has(request.requestId) && this.prepared.get(request.requestId)?.policyVersion !== this.policy.version()) {
-      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
+    if (request.requestId) {
+      const memPrepared = this.prepared.get(request.requestId);
+      if (memPrepared && memPrepared.policyVersion !== this.policy.version()) {
+        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
+      }
+      if (!memPrepared && this.persistence) {
+        const persistedPrepared = await this.persistence.preparedAction(request.requestId).catch(() => undefined);
+        if (persistedPrepared && (persistedPrepared.policyVersion !== this.policy.version() || persistedPrepared.consumedAt)) {
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
+        }
+      }
     }
     const errors = validateSchema(request.input, capability.inputSchema);
     if (errors.length) {
       return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_INPUT') }) };
     }
-    let decision = await this.authorize({ ...request, operation, resource: capability, proposedInput: request.input });
+    let decision = await this.authorize({ ...request, purpose, operation, resource: capability, proposedInput: request.input });
     let usedGrant = request.delegation;
     if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW') {
       if (!usedGrant) {
-        usedGrant = this.activeDelegationsFor(request.subject.id, capability.id, operation, request.purpose, request.scope)[0];
+        usedGrant = this.activeDelegationsFor(request.subject.id, capability.id, operation, purpose, request.scope)[0];
       }
       if (usedGrant && this.validDelegation(usedGrant, request, capability)) {
         decision = { ...decision, effect: 'allow', reasonCode: 'DELEGATED_ALLOW', matchedPolicies: [`delegation:${usedGrant.id}`] };
@@ -783,39 +878,56 @@ export class Grantbound {
     if (decision.effect !== 'allow') {
       return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision }) };
     }
-    // Enforce rate_limit and budget_cap obligations before execution
+    // Check confirmation BEFORE consuming rate_limit or budget_cap slots, and before returning cached idempotency
+    const requiresConfirmation = capability.confirmation !== 'none' || decision.obligations.some(obligation => obligation.type === 'preview_changes' || obligation.type === 'human_review' || obligation.type === 'require_confirmation');
+    if (requiresConfirmation && !(await this.verifyConfirmation(request.confirmation, inputHash, request, capability, decision))) {
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' } }) };
+    }
+    // Return cached idempotent response only AFTER current policy/confirmation authorization succeeds
+    if (request.idempotencyKey) {
+      const key = `${request.subject.id}:${capability.id}:${request.idempotencyKey}`;
+      const prior = this.idempotency.get(key);
+      if (prior) return prior;
+    }
+    // Validate ALL rate_limit and budget_cap obligations atomically before committing any counters
+    const pendingRateLimits: Array<{ key: string; next: number[] }> = [];
+    const pendingBudgets: Array<{ key: string; next: number }> = [];
+    const nowMs = this.clock().getTime();
     for (const obligation of decision.obligations) {
       if (obligation.type === 'rate_limit') {
         const key = `${request.subject.id}:${capability.id}`;
-        const nowMs = this.clock().getTime();
         const recent = (this.rateLimitWindows.get(key) ?? []).filter(ts => nowMs - ts < obligation.windowMs);
         if (recent.length >= obligation.maxCalls) {
           return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'RATE_LIMIT_EXCEEDED' } }) };
         }
-        recent.push(nowMs);
-        this.rateLimitWindows.set(key, recent);
+        pendingRateLimits.push({ key, next: [...recent, nowMs] });
       } else if (obligation.type === 'budget_cap') {
         const key = `${request.subject.id}:${capability.id}`;
         const units = request.context.budgetUnits ?? 1;
+        if (typeof units !== 'number' || !Number.isFinite(units) || units <= 0) {
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'INVALID_BUDGET_UNITS' } }) };
+        }
         const spent = this.budgetSpent.get(key) ?? 0;
         if (spent + units > obligation.maxUnits) {
           return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'BUDGET_EXCEEDED' } }) };
         }
-        this.budgetSpent.set(key, spent + units);
+        pendingBudgets.push({ key, next: spent + units });
       }
     }
-    const requiresConfirmation = capability.confirmation !== 'none' || decision.obligations.some(obligation => obligation.type === 'preview_changes' || obligation.type === 'human_review' || obligation.type === 'require_confirmation');
-    if (requiresConfirmation && !(await this.verifyConfirmation(request.confirmation, inputHash, request, capability))) {
-      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' } }) };
-    }
+    for (const entry of pendingRateLimits) this.rateLimitWindows.set(entry.key, entry.next);
+    for (const entry of pendingBudgets) this.budgetSpent.set(entry.key, entry.next);
+
     const delegationChain = usedGrant ? this.delegationChainFor(usedGrant) : undefined;
     const approvedBy = request.confirmation?.confirmedBy;
     try {
       const result = await capability.handler(request.input, { ...request.context, requestId: decision.requestId, idempotencyKey: request.idempotencyKey, actorId: request.subject.id, signal: request.signal, onProgress: request.onProgress });
       const resultSummary = this.summarizeResult({ operation, capability: capability.id, status: 'succeeded', result });
       const receipt = await this.record({ status: 'succeeded', actor, onBehalfOf, delegationChain, approvedBy, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision, reversibleBy: capability.reversibility !== 'irreversible' ? capability.reverseCapability : undefined, resultSummary });
-      if (request.requestId && this.persistence?.consumePreparedAction) {
-        void this.persistence.consumePreparedAction(request.requestId).catch(() => {});
+      if (request.requestId) {
+        this.prepared.delete(request.requestId);
+        if (this.persistence?.consumePreparedAction) {
+          void this.persistence.consumePreparedAction(request.requestId).catch(() => {});
+        }
       }
       if (request.idempotencyKey) this.idempotency.set(`${request.subject.id}:${capability.id}:${request.idempotencyKey}`, { receipt, result });
       return { receipt, result };
@@ -840,20 +952,26 @@ export class Grantbound {
 
     if (request.parentGrantId) {
       const parent = this.delegations.get(request.parentGrantId);
-      if (!parent || parent.to.id !== request.from.id || new Date(parent.expiresAt) <= this.clock()) {
+      if (!parent || parent.to.id !== request.from.id || !this.isDelegationChainValid(parent)) {
         throw new Error('GB_NOT_AUTHORIZED:INVALID_PARENT_GRANT');
       }
       const parentDepth = parent.maxDepth ?? 0;
-      if (parentDepth <= 0 || requestedMaxDepth >= parentDepth) {
+      if (parentDepth <= 0 || requestedMaxDepth >= parentDepth || requestedMaxDepth < 0) {
         throw new Error('GB_NOT_AUTHORIZED:DELEGATION_DEPTH_EXCEEDED');
       }
-      if (!matchesResourcePattern(parent.capability, request.capability)) {
+      if (!isPatternSubsetOf(parent.capability, request.capability)) {
         throw new Error('GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
       }
       if (!request.operations.every(op => parent.operations.includes(op))) {
         throw new Error('GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
       }
       if (expiresAt.getTime() > new Date(parent.expiresAt).getTime()) {
+        throw new Error('GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
+      }
+      if (parent.purpose && request.purpose !== parent.purpose) {
+        throw new Error('GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
+      }
+      if (parent.scope && !matchesScope(parent.scope, request.scope)) {
         throw new Error('GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
       }
     } else {
@@ -885,12 +1003,25 @@ export class Grantbound {
     return grant;
   }
 
-  /** Revoke a delegation grant. Any subsequent execute() using the grant will be denied. */
+  /** Revoke a delegation grant and cascade-revoke all descendant grants derived from it. */
   revokeGrant(grantId: string): void {
-    const existing = this.delegations.get(grantId);
-    this.delegations.delete(grantId);
-    if (this.persistence) void this.persistence.revokeGrant(grantId).catch(() => {});
-    this.emitViewInvalidation({ type: 'grant_revoked', policyVersion: this.policy.version(), grantId, subjectId: existing?.to.id, resourceId: existing?.capability, at: this.clock().toISOString() });
+    const toRevoke = new Set<string>([grantId]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const g of this.delegations.values()) {
+        if (g.parentGrantId && toRevoke.has(g.parentGrantId) && !toRevoke.has(g.id)) {
+          toRevoke.add(g.id);
+          added = true;
+        }
+      }
+    }
+    for (const id of toRevoke) {
+      const existing = this.delegations.get(id);
+      this.delegations.delete(id);
+      if (this.persistence) void this.persistence.revokeGrant(id).catch(() => {});
+      this.emitViewInvalidation({ type: 'grant_revoked', policyVersion: this.policy.version(), grantId: id, subjectId: existing?.to.id, resourceId: existing?.capability, at: this.clock().toISOString() });
+    }
   }
 
   async reverse(receiptId: string, request: Omit<ExecutionRequest, 'capability' | 'input'> & { capability?: string }): Promise<Receipt> {
@@ -929,7 +1060,8 @@ export class Grantbound {
   }
   publish(event: ResourceEvent): void { for (const listener of this.listeners.get(event.resource.id) ?? []) listener(event); }
   private validDelegation(grant: DelegationGrant, request: ExecutionRequest, capability: Capability): boolean {
-    return this.delegations.get(grant.id) === grant && grant.to.id === request.subject.id && matchesResourcePattern(grant.capability, capability.id) && grant.operations.includes(capability.operation) && new Date(grant.expiresAt) > this.clock() && (!grant.purpose || grant.purpose === request.purpose) && matchesScope(grant.scope, request.scope);
+    const purpose = request.purpose ?? request.context.purpose;
+    return this.isDelegationChainValid(grant) && grant.to.id === request.subject.id && matchesResourcePattern(grant.capability, capability.id) && grant.operations.includes(capability.operation) && (!grant.purpose || grant.purpose === purpose) && matchesScope(grant.scope, request.scope);
   }
   private denial(request: ExecutionRequest, reasonCode: string): Decision { return { requestId: request.requestId ?? this.nonce(), effect: 'deny', reasonCode, matchedPolicies: [], obligations: [], policyVersion: this.policy.version() }; }
   private shouldWriteDenied(context: DeniedReceiptContext): boolean {
@@ -1001,7 +1133,16 @@ function applyDeleteDefaults(resource: Resource | Capability): Resource | Capabi
   if (resource.type !== 'capability' || !('handler' in resource) || resource.operation !== 'delete') return resource;
   return { ...resource, risk: resource.risk ?? 'high', confirmation: resource.confirmation ?? 'explicit' };
 }
-export function subject(id: string, attributes: Record<string, unknown> = {}, authenticated = true): Subject { return { id, type: id.startsWith('agent:') ? 'agent' : 'user', authenticated, attributes }; }
+export function subject(id: string, attributes: Record<string, unknown> = {}, authenticated = true): Subject {
+  const type: Subject['type'] = id.startsWith('agent:')
+    ? 'agent'
+    : id.startsWith('service:')
+      ? 'service'
+      : id.startsWith('group:')
+        ? 'group'
+        : 'user';
+  return { id, type, authenticated, attributes };
+}
 export function resource(id: string, version = '1.0'): ResourceRef { return { id, version }; }
 export function capability(id: string): ResourceRef { return { id }; }
 export type DefineCapabilityInput = Omit<Capability, 'type' | 'risk' | 'confirmation'> & { risk?: Risk; confirmation?: ConfirmationMode };

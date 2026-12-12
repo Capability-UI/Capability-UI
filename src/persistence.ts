@@ -111,7 +111,9 @@ create table if not exists gb_delegation_grants (
   scope jsonb,
   purpose text,
   expires_at timestamptz not null,
-  revoked_at timestamptz
+  revoked_at timestamptz,
+  parent_grant_id text,
+  max_depth integer not null default 0
 );
 create table if not exists gb_receipts (
   id uuid primary key,
@@ -119,12 +121,17 @@ create table if not exists gb_receipts (
   status text not null,
   actor_id text not null references gb_subjects(id),
   actor_type text not null,
+  on_behalf_of jsonb,
+  delegation_chain jsonb,
+  approved_by text,
+  taint jsonb,
   capability_id text not null,
   operation text,
   resource_refs jsonb,
   input_hash text,
   decision jsonb not null,
   result_summary jsonb,
+  reversible_by text,
   created_at timestamptz not null
 );
 create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
@@ -154,7 +161,7 @@ export class PostgresPersistence implements GrantboundPersistence {
 
   async policies(): Promise<Policy[]> {
     const result = await this.db.query<any>('select policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at from gb_policies where active = true and (expires_at is null or expires_at > now()) order by priority desc');
-    return result.rows.map(row => ({ id: row.policy_key, effect: row.effect, principal: row.principal, operation: row.operation, resource: { id: row.resource_id }, scope: row.scope ?? undefined, conditions: [], obligations: row.obligations ?? [], priority: row.priority, expiresAt: row.expires_at?.toISOString?.() ?? row.expires_at ?? undefined, validDuring: (row.valid_during_starts_at || row.valid_during_ends_at) ? { startsAt: row.valid_during_starts_at ? new Date(row.valid_during_starts_at).toISOString() : undefined, endsAt: row.valid_during_ends_at ? new Date(row.valid_during_ends_at).toISOString() : undefined } : undefined }));
+    return result.rows.map(row => ({ id: row.policy_key, effect: row.effect, principal: row.principal, operation: row.operation, resource: { id: row.resource_id }, scope: row.scope ?? undefined, conditions: row.conditions ?? [], obligations: row.obligations ?? [], priority: row.priority, expiresAt: row.expires_at?.toISOString?.() ?? row.expires_at ?? undefined, validDuring: (row.valid_during_starts_at || row.valid_during_ends_at) ? { startsAt: row.valid_during_starts_at ? new Date(row.valid_during_starts_at).toISOString() : undefined, endsAt: row.valid_during_ends_at ? new Date(row.valid_during_ends_at).toISOString() : undefined } : undefined }));
   }
 
   async appendReceipt(receipt: Receipt): Promise<void> {
@@ -165,19 +172,72 @@ export class PostgresPersistence implements GrantboundPersistence {
         [actor.id, actor.type, actor.authenticated, '{}'],
       );
       await this.db.query(
-        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10::jsonb,$11::jsonb,$12)',
-        [receipt.id, receipt.decision.requestId, receipt.status, receipt.actor.id, receipt.actor.type, receipt.capability, receipt.operation ?? null, JSON.stringify(receipt.resourceRefs ?? null), receipt.inputHash ?? null, JSON.stringify(receipt.decision), JSON.stringify(receipt.resultSummary ?? null), receipt.createdAt],
+        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, taint, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at) values ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9::jsonb,$10,$11,$12::jsonb,$13,$14::jsonb,$15::jsonb,$16,$17)',
+        [
+          receipt.id,
+          receipt.decision.requestId,
+          receipt.status,
+          receipt.actor.id,
+          receipt.actor.type,
+          JSON.stringify(receipt.onBehalfOf ?? null),
+          JSON.stringify(receipt.delegationChain ?? null),
+          receipt.approvedBy ?? null,
+          JSON.stringify(receipt.taint ?? null),
+          receipt.capability,
+          receipt.operation ?? null,
+          JSON.stringify(receipt.resourceRefs ?? null),
+          receipt.inputHash ?? null,
+          JSON.stringify(receipt.decision),
+          JSON.stringify(receipt.resultSummary ?? null),
+          receipt.reversibleBy ?? null,
+          receipt.createdAt,
+        ],
       );
     });
   }
 
   async receipts(query: { actorId?: string; capability?: string; status?: Receipt['status'] } = {}): Promise<Receipt[]> {
-    const result = await this.db.query<any>('select id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at from gb_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) order by created_at desc', [query.actorId ?? null, query.capability ?? null, query.status ?? null]);
-    return result.rows.map(row => ({ id: row.id, status: row.status, actor: { id: row.actor_id, type: row.actor_type }, capability: row.capability_id, operation: row.operation ?? undefined, resourceRefs: row.resource_refs ?? undefined, inputHash: row.input_hash ?? undefined, decision: row.decision, resultSummary: row.result_summary ?? undefined, createdAt: new Date(row.created_at).toISOString() }));
+    const result = await this.db.query<any>('select id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, taint, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at from gb_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) order by created_at desc', [query.actorId ?? null, query.capability ?? null, query.status ?? null]);
+    return result.rows.map(row => ({
+      id: row.id,
+      status: row.status,
+      actor: { id: row.actor_id, type: row.actor_type },
+      onBehalfOf: row.on_behalf_of ?? undefined,
+      delegationChain: row.delegation_chain ?? undefined,
+      approvedBy: row.approved_by ?? undefined,
+      taint: row.taint ?? undefined,
+      capability: row.capability_id,
+      operation: row.operation ?? undefined,
+      resourceRefs: row.resource_refs ?? undefined,
+      inputHash: row.input_hash ?? undefined,
+      decision: row.decision,
+      resultSummary: row.result_summary ?? undefined,
+      reversibleBy: row.reversible_by ?? undefined,
+      createdAt: new Date(row.created_at).toISOString(),
+    }));
   }
 
-  async appendDelegation(grant: DelegationGrant): Promise<void> { await this.db.query('insert into gb_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8)', [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, grant.expiresAt]); }
-  async delegations(subjectId?: string): Promise<DelegationGrant[]> { const result = await this.db.query<any>('select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at from gb_delegation_grants where revoked_at is null and expires_at > now() and ($1::text is null or to_subject_id = $1)', [subjectId ?? null]); return result.rows.map(row => ({ id: row.id, from: { id: row.from_subject_id, type: 'user', authenticated: true, attributes: {} }, to: { id: row.to_subject_id, type: 'agent', authenticated: true, attributes: {} }, capability: row.capability_id, operations: row.operations, scope: row.scope ?? undefined, purpose: row.purpose ?? undefined, expiresAt: new Date(row.expires_at).toISOString() })); }
+  async appendDelegation(grant: DelegationGrant): Promise<void> {
+    await this.db.query(
+      'insert into gb_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at, parent_grant_id, max_depth) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$9,$10)',
+      [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, grant.expiresAt, grant.parentGrantId ?? null, grant.maxDepth ?? 0],
+    );
+  }
+  async delegations(subjectId?: string): Promise<DelegationGrant[]> {
+    const result = await this.db.query<any>('select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at, parent_grant_id, max_depth from gb_delegation_grants where revoked_at is null and expires_at > now() and ($1::text is null or to_subject_id = $1)', [subjectId ?? null]);
+    return result.rows.map(row => ({
+      id: row.id,
+      from: { id: row.from_subject_id, type: row.from_subject_id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} },
+      to: { id: row.to_subject_id, type: row.to_subject_id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} },
+      capability: row.capability_id,
+      operations: row.operations,
+      scope: row.scope ?? undefined,
+      purpose: row.purpose ?? undefined,
+      expiresAt: new Date(row.expires_at).toISOString(),
+      parentGrantId: row.parent_grant_id ?? undefined,
+      maxDepth: row.max_depth !== undefined && row.max_depth !== null ? Number(row.max_depth) : 0,
+    }));
+  }
   async revokeGrant(grantId: string): Promise<void> { await this.db.query('update gb_delegation_grants set revoked_at = now() where id = $1 and revoked_at is null', [grantId]); }
   async savePreparedAction(action: { requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string }): Promise<void> { await this.db.query('insert into gb_prepared_actions (request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8) on conflict (request_id) do update set input_hash=$4,input_json=$5::jsonb,decision=$6::jsonb,policy_version=$7,expires_at=$8', [action.requestId, action.subjectId, action.capabilityId, action.inputHash, JSON.stringify(action.input), JSON.stringify(action.decision), action.policyVersion, action.expiresAt ?? null]); }
   async preparedAction(requestId: string) { const result = await this.db.query<any>('select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from gb_prepared_actions where request_id = $1', [requestId]); const row = result.rows[0]; return row ? { requestId: row.request_id, subjectId: row.subject_id, capabilityId: row.capability_id, inputHash: row.input_hash, input: row.input_json, decision: row.decision, policyVersion: row.policy_version, expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : undefined, consumedAt: row.consumed_at ? new Date(row.consumed_at).toISOString() : undefined } : undefined; }
@@ -272,7 +332,9 @@ create table if not exists gb_delegation_grants (
   scope text,
   purpose text,
   expires_at text not null,
-  revoked_at text
+  revoked_at text,
+  parent_grant_id text,
+  max_depth integer not null default 0
 );
 create table if not exists gb_receipts (
   id text primary key,
@@ -280,12 +342,17 @@ create table if not exists gb_receipts (
   status text not null,
   actor_id text not null references gb_subjects(id),
   actor_type text not null,
+  on_behalf_of text,
+  delegation_chain text,
+  approved_by text,
+  taint text,
   capability_id text not null,
   operation text,
   resource_refs text,
   input_hash text,
   decision text not null,
   result_summary text,
+  reversible_by text,
   created_at text not null
 );
 create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
@@ -361,9 +428,9 @@ create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, creat
 `;
 
 /**
- * Upgrade an existing 0.2.0 SQLite Grantbound database in place with no receipt loss.
- * Idempotent. Runs in one transaction: adds operation/resource_refs, rebuilds the
- * receipts table when input_hash is NOT NULL, copies every row, then backfills
+ * Upgrade an existing 0.2.0/0.3.0 SQLite Grantbound database in place with no receipt loss.
+ * Idempotent. Runs in one transaction: adds operation/resource_refs and v0.4 provenance columns,
+ * rebuilds the receipts table when input_hash is NOT NULL, copies every row, then backfills
  * operation from the capability suffix.
  */
 export async function migrateSqliteGrantboundSchema(handle: NodeSqliteHandle): Promise<void> {
@@ -395,12 +462,17 @@ export async function migrateSqliteGrantboundSchema(handle: NodeSqliteHandle): P
           status text not null,
           actor_id text not null,
           actor_type text not null,
+          on_behalf_of text,
+          delegation_chain text,
+          approved_by text,
+          taint text,
           capability_id text not null,
           operation text,
           resource_refs text,
           input_hash text,
           decision text not null,
           result_summary text,
+          reversible_by text,
           created_at text not null
         );
         insert into cup_receipts__v3 (id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at)
@@ -416,6 +488,18 @@ export async function migrateSqliteGrantboundSchema(handle: NodeSqliteHandle): P
     } else {
       if (!hasOperation) handle.exec('alter table gb_receipts add column operation text');
       if (!hasRefs) handle.exec('alter table gb_receipts add column resource_refs text');
+      if (!columns.has('on_behalf_of')) handle.exec('alter table gb_receipts add column on_behalf_of text');
+      if (!columns.has('delegation_chain')) handle.exec('alter table gb_receipts add column delegation_chain text');
+      if (!columns.has('approved_by')) handle.exec('alter table gb_receipts add column approved_by text');
+      if (!columns.has('taint')) handle.exec('alter table gb_receipts add column taint text');
+      if (!columns.has('reversible_by')) handle.exec('alter table gb_receipts add column reversible_by text');
+    }
+    const delTables = await handle.client.query<{ name: string }>("select name from sqlite_master where type = 'table' and name = 'gb_delegation_grants'");
+    if (delTables.rows.length) {
+      const delInfo = await handle.client.query<{ name: string }>('pragma table_info(gb_delegation_grants)');
+      const delCols = new Set(delInfo.rows.map(r => r.name));
+      if (!delCols.has('parent_grant_id')) handle.exec('alter table gb_delegation_grants add column parent_grant_id text');
+      if (!delCols.has('max_depth')) handle.exec('alter table gb_delegation_grants add column max_depth integer not null default 0');
     }
     const rows = await handle.client.query<{ id: string; capability_id: string }>('select id, capability_id from gb_receipts where operation is null or operation = \'\'');
     for (const row of rows.rows) {
@@ -530,8 +614,26 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
         [actor.id, actor.type, actor.authenticated, '{}'],
       );
       await this.db.query(
-        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?)',
-        [receipt.id, receipt.decision.requestId, receipt.status, receipt.actor.id, receipt.actor.type, receipt.capability, receipt.operation ?? null, JSON.stringify(receipt.resourceRefs ?? null), receipt.inputHash ?? null, JSON.stringify(receipt.decision), JSON.stringify(receipt.resultSummary ?? null), receipt.createdAt],
+        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, taint, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [
+          receipt.id,
+          receipt.decision.requestId,
+          receipt.status,
+          receipt.actor.id,
+          receipt.actor.type,
+          JSON.stringify(receipt.onBehalfOf ?? null),
+          JSON.stringify(receipt.delegationChain ?? null),
+          receipt.approvedBy ?? null,
+          JSON.stringify(receipt.taint ?? null),
+          receipt.capability,
+          receipt.operation ?? null,
+          JSON.stringify(receipt.resourceRefs ?? null),
+          receipt.inputHash ?? null,
+          JSON.stringify(receipt.decision),
+          JSON.stringify(receipt.resultSummary ?? null),
+          receipt.reversibleBy ?? null,
+          receipt.createdAt,
+        ],
       );
     });
   }
@@ -543,25 +645,30 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
     if (query.capability) { clauses.push('capability_id = ?'); params.push(query.capability); }
     if (query.status) { clauses.push('status = ?'); params.push(query.status); }
     const where = clauses.length ? `where ${clauses.join(' and ')}` : '';
-    const result = await this.db.query<any>(`select id, status, actor_id, actor_type, capability_id, operation, resource_refs, input_hash, decision, result_summary, created_at from gb_receipts ${where} order by created_at desc`, params);
+    const result = await this.db.query<any>(`select id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, taint, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at from gb_receipts ${where} order by created_at desc`, params);
     return result.rows.map(row => ({
       id: row.id,
       status: row.status,
       actor: { id: row.actor_id, type: row.actor_type },
+      onBehalfOf: parseNullableJson(row.on_behalf_of) as Receipt['onBehalfOf'],
+      delegationChain: parseNullableJson(row.delegation_chain) as Receipt['delegationChain'],
+      approvedBy: row.approved_by ?? undefined,
+      taint: parseNullableJson(row.taint) as Receipt['taint'],
       capability: row.capability_id,
       operation: row.operation ?? undefined,
       resourceRefs: parseNullableJson(row.resource_refs) as Receipt['resourceRefs'],
       inputHash: row.input_hash ?? undefined,
       decision: parseJson(row.decision) as Receipt['decision'],
       resultSummary: parseNullableJson(row.result_summary),
+      reversibleBy: row.reversible_by ?? undefined,
       createdAt: row.created_at,
     }));
   }
 
   async appendDelegation(grant: DelegationGrant): Promise<void> {
     await this.db.query(
-      'insert into gb_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at) values (?,?,?,?,?,?,?,?)',
-      [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, grant.expiresAt],
+      'insert into gb_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at, parent_grant_id, max_depth) values (?,?,?,?,?,?,?,?,?,?)',
+      [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, grant.expiresAt, grant.parentGrantId ?? null, grant.maxDepth ?? 0],
     );
   }
 
@@ -570,16 +677,18 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
     const clauses = ['revoked_at is null', 'expires_at > ?'];
     const params: unknown[] = [now];
     if (subjectId) { clauses.push('to_subject_id = ?'); params.push(subjectId); }
-    const result = await this.db.query<any>(`select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at from gb_delegation_grants where ${clauses.join(' and ')}`, params);
+    const result = await this.db.query<any>(`select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at, parent_grant_id, max_depth from gb_delegation_grants where ${clauses.join(' and ')}`, params);
     return result.rows.map(row => ({
       id: row.id,
-      from: { id: row.from_subject_id, type: 'user', authenticated: true, attributes: {} },
-      to: { id: row.to_subject_id, type: 'agent', authenticated: true, attributes: {} },
+      from: { id: row.from_subject_id, type: row.from_subject_id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} },
+      to: { id: row.to_subject_id, type: row.to_subject_id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} },
       capability: row.capability_id,
       operations: parseJson(row.operations) as DelegationGrant['operations'],
       scope: row.scope ? (parseJson(row.scope) as DelegationGrant['scope']) : undefined,
       purpose: row.purpose ?? undefined,
       expiresAt: row.expires_at,
+      parentGrantId: row.parent_grant_id ?? undefined,
+      maxDepth: row.max_depth !== undefined && row.max_depth !== null ? Number(row.max_depth) : 0,
     }));
   }
 

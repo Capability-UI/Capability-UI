@@ -61,7 +61,7 @@ create index if not exists gb_policies_resource_priority
   on gb_policies (resource_id, priority desc) where active = true;
 
 create table if not exists gb_delegation_grants (
-  id uuid primary key default gen_random_uuid(),
+  id text primary key,
   from_subject_id text not null references gb_subjects(id),
   to_subject_id text not null references gb_subjects(id),
   capability_id text not null references gb_capabilities(resource_id),
@@ -71,6 +71,8 @@ create table if not exists gb_delegation_grants (
   issued_at timestamptz not null default now(),
   expires_at timestamptz not null,
   revoked_at timestamptz,
+  parent_grant_id text,
+  max_depth integer not null default 0,
   metadata jsonb not null default '{}'::jsonb
 );
 
@@ -90,23 +92,16 @@ create table if not exists gb_prepared_actions (
   consumed_at timestamptz
 );
 
-create table if not exists gb_delegation_grants (
-  id text primary key,
-  from_subject_id text not null references gb_subjects(id),
-  to_subject_id text not null references gb_subjects(id),
-  capability_id text not null references gb_capabilities(resource_id),
-  operations jsonb not null,
-  scope jsonb,
-  purpose text,
-  expires_at timestamptz not null,
-  revoked_at timestamptz
-);
 create table if not exists gb_receipts (
   id uuid primary key,
   request_id uuid not null,
   status text not null check (status in ('succeeded', 'failed', 'denied', 'pending')),
   actor_id text not null references gb_subjects(id),
   actor_type text not null,
+  on_behalf_of jsonb,
+  delegation_chain jsonb,
+  approved_by text,
+  taint jsonb,
   capability_id text not null,
   operation text,
   resource_refs jsonb,
