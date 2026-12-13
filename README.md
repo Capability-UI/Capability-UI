@@ -1,8 +1,14 @@
 # Grantbound Core
 
-Agent-neutral authorization and execution primitives for capability-driven generative interfaces.
+**The future of software is a permissions table.**
 
-Grantbound does not create, host, schedule, or manage agents. It can register an existing agent runtime as a resource, assign that agent a principal identity, and govern which data and capabilities the agent may discover, read, invoke, or delegate.
+## Goal
+
+The future of software is a permissions table, because agents, not humans, will control data reads, writes, and delegations. Software has to be built from the ground up around a permission structure that assumes agents are the ones operating the system.
+
+As your product evolves, your background data structures will grow and change on your terms, while the permissions governing that data must expand across every permutation of roles, delegations, business rules, and regulations like HIPAA. Grantbound scopes that permission structure into your software and database in one consistent, expansible way. You focus on the goal of the system, the business rules, the business logic, and the database structures. Then you hand the permission structure to Grantbound so traditional UIs, generative UIs, APIs, MCP servers, and agentic surfaces can all be built off it simply, consistently, and with full control over every surface.
+
+Grantbound Core (`@grantbound/core`) does not create, host, schedule, or manage agents, and it does not replace authentication. It registers your data resources, capabilities, and agent runtimes, then enforces deterministic policy evaluation across every human and agent surface.
 
 ## Implementation status
 
