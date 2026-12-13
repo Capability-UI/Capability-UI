@@ -6,9 +6,9 @@ const config: Config = {
   tagline: 'Agent-neutral permissions for data, tools, and generated interfaces',
   favicon: 'img/favicon.ico',
   url: 'https://grantbound.github.io',
-  baseUrl: '/Capability-UI/',
-  organizationName: 'Capability-UI',
-  projectName: 'Capability-UI',
+  baseUrl: '/grantbound/',
+  organizationName: 'Grantbound',
+  projectName: 'grantbound',
   onBrokenLinks: 'throw',
   markdown: { mermaid: true, hooks: { onBrokenMarkdownLinks: 'throw' } },
   i18n: { defaultLocale: 'en', locales: ['en'] },
@@ -18,7 +18,7 @@ const config: Config = {
       {
         docs: {
           sidebarPath: './sidebars.ts',
-          editUrl: 'https://github.com/Capability-UI/Capability-UI/tree/main/docs/',
+          editUrl: 'https://github.com/Grantbound/grantbound/tree/main/docs/',
           showLastUpdateTime: true,
         },
         blog: false,
@@ -31,7 +31,7 @@ const config: Config = {
       title: 'Grantbound',
       items: [
         { type: 'docSidebar', sidebarId: 'developerSidebar', position: 'left', label: 'Documentation' },
-        { href: 'https://github.com/Capability-UI/Capability-UI', label: 'GitHub', position: 'right' },
+        { href: 'https://github.com/Grantbound/grantbound', label: 'GitHub', position: 'right' },
       ],
     },
     prism: { additionalLanguages: ['bash', 'json', 'typescript'] },

@@ -1,6 +1,6 @@
 # Publishing `@grantbound/core`
 
-Until the package is on the public npm registry, `0.3.0` is published to GitHub Packages under the `Capability-UI` org (`@grantbound` scope). The tarball is MIT-licensed. Visibility is `restricted`, so consumers authenticate with a GitHub PAT that can read packages.
+Until the package is on the public npm registry, `0.3.0` is published to GitHub Packages under the `Grantbound` org (`@grantbound` scope). The tarball is MIT-licensed. Visibility is `restricted`, so consumers authenticate with a GitHub PAT that can read packages.
 
 ## Package layout
 
@@ -43,7 +43,7 @@ A tag `vX.Y.Z` must match `package.json` `version`. Republishing the same versio
 
 ## Consumer install
 
-Use a PAT with `read:packages` (and SSO authorized for the `Capability-UI` org if the org requires it). Do not commit the token.
+Use a PAT with `read:packages` (and SSO authorized for the `Grantbound` org if the org requires it). Do not commit the token.
 
 ```ini
 # .npmrc
@@ -62,4 +62,4 @@ export NODE_AUTH_TOKEN=TOKEN
 npm i @grantbound/core@0.3.0
 ```
 
-Package URL after the first successful publish: `https://github.com/orgs/Capability-UI/packages/npm/package/core`.
+Package URL after the first successful publish: `https://github.com/orgs/Grantbound/packages/npm/package/core`.

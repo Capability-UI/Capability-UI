@@ -12,7 +12,7 @@ import TabItem from '@theme/TabItem';
 
 Grantbound is distributed as a TypeScript package with no runtime dependency on a UI library, database, MCP SDK, or agent framework.
 
-Until public npm is available, install from GitHub Packages (`@grantbound` scope, org `Capability-UI`) using a PAT with `read:packages`. Do not commit the token.
+Until public npm is available, install from GitHub Packages (`@grantbound` scope, org `Grantbound`) using a PAT with `read:packages`. Do not commit the token.
 
 ```ini
 # .npmrc

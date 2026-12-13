@@ -198,7 +198,7 @@ The repository translates rows into Grantbound values. It does not contain the h
 ```ts
 import type { Policy, Resource, Subject } from '@grantbound/core';
 
-export interface CupStore {
+export interface GrantboundStore {
   getPolicyVersion(): Promise<string>;
   listActiveResources(): Promise<Resource[]>;
   listMatchingPolicies(input: {
@@ -213,7 +213,7 @@ export interface CupStore {
   getPreparedAction(requestId: string): Promise<unknown | null>;
 }
 
-export class PostgresCupStore implements CupStore {
+export class PostgresGrantboundStore implements GrantboundStore {
   constructor(private readonly db: { query<T>(sql: string, values?: unknown[]): Promise<{ rows: T[] }> }) {}
 
   async getPolicyVersion(): Promise<string> {
@@ -280,7 +280,7 @@ The current `Grantbound` class accepts resources and policies through `register(
 ```ts
 import { Grantbound, type Policy } from '@grantbound/core';
 
-async function createCup(store: CupStore): Promise<Grantbound> {
+async function createGrantbound(store: GrantboundStore): Promise<Grantbound> {
   const grantbound = new Grantbound();
   for (const resource of await store.listActiveResources()) grantbound.register(resource);
 
@@ -295,7 +295,7 @@ async function createCup(store: CupStore): Promise<Grantbound> {
   return grantbound;
 }
 
-async function loadPolicies(store: CupStore): Promise<Policy[]> {
+async function loadPolicies(store: GrantboundStore): Promise<Policy[]> {
   // Query active, unexpired policies and decode JSON selectors here.
   return [];
 }

@@ -30,5 +30,5 @@
     { "name": "support (Clearline)", "port": 8783 },
     { "name": "agent (Keel)", "port": 8784 }
   ],
-  "repositoryDependencies": ["github.com/Capability-UI/Website"]
+  "repositoryDependencies": ["github.com/Grantbound/Website"]
 }

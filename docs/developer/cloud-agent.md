@@ -16,7 +16,7 @@ The default Cursor base image already provides Node 22, `git`, and `curl`, so no
 
 `install` runs `bash .cursor/install.sh` after checkout. It is idempotent (a second run reports `up to date`):
 
-1. `npm install` then `npm run build` for the core (produces `dist/`, needed by the `grantbound` bin and by the site's `file:../Capability-UI` dependency).
+1. `npm install` then `npm run build` for the core (produces `dist/`, needed by the `grantbound` bin and by the site's `file:../grantbound` dependency).
 2. `npm install --prefix examples`.
 3. If a sibling `Website` repo is checked out (`../Website`), `npm install` and `npm run build` (Astro) there. The step is skipped cleanly when the site is absent, so setup stays valid without it.
 
@@ -33,7 +33,7 @@ Each example host serves its product UI, `/explorer.html`, `/api/*`, and `POST /
 
 ## Cross-repo dependency
 
-The marketing site is a separate repository ([Capability-UI/Website](https://github.com/Capability-UI/Website)) that depends on this package via `file:../Capability-UI` and expects the sibling clone layout. `repositoryDependencies` lists it so the generated GitHub token can access it. The install and start scripts guard on its presence so this environment works whether or not the site is checked out alongside.
+The marketing site is a separate repository ([Grantbound/Website](https://github.com/Grantbound/Website)) that depends on this package via `file:../grantbound` and expects the sibling clone layout. `repositoryDependencies` lists it so the generated GitHub token can access it. The install and start scripts guard on its presence so this environment works whether or not the site is checked out alongside.
 
 ## Validation
 

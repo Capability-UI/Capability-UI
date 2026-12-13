@@ -16,7 +16,7 @@ Open the app, then Data explorer in the nav. On Diagram and the Access model gra
 | Warehouse + generated UI | Keel | `npm run agent` | 8784 |
 
 ```bash
-cd Capability-UI
+cd grantbound
 npm install && npm run build
 cd examples
 npm install

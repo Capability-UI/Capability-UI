@@ -9,7 +9,7 @@ description: Run branded local Grantbound apps with SQLite and a SQL explorer.
 
 `examples/` ships three branded hosts. The product UI looks like a CRM, a service desk, and a warehouse console. Grantbound stays on the server. Each process also exposes MCP and a read-only SQLite explorer.
 
-See the [examples README](https://github.com/Capability-UI/Capability-UI/tree/main/examples) for ports. The protocol workspace marketing site can host the same processes at `/play/crm/`, `/play/support/`, and `/play/agent/`. Product HTML uses relative asset URLs so that prefix works with `<base href>`.
+See the [examples README](https://github.com/Grantbound/grantbound/tree/main/examples) for ports. The protocol workspace marketing site can host the same processes at `/play/crm/`, `/play/support/`, and `/play/agent/`. Product HTML uses relative asset URLs so that prefix works with `<base href>`.
 
 ## Setup
 

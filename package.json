@@ -33,11 +33,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Capability-UI/Capability-UI.git"
+    "url": "git+https://github.com/Grantbound/grantbound.git"
   },
-  "homepage": "https://github.com/Capability-UI/Capability-UI#readme",
+  "homepage": "https://github.com/Grantbound/grantbound#readme",
   "bugs": {
-    "url": "https://github.com/Capability-UI/Capability-UI/issues"
+    "url": "https://github.com/Grantbound/grantbound/issues"
   },
   "publishConfig": {
     "registry": "https://npm.pkg.github.com",

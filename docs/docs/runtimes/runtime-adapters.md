@@ -109,7 +109,7 @@ The adapter does not decide whether the call is allowed. Grantbound has already 
 An adapter around an external runtime usually maps three events:
 
 ```ts
-async function runWithCUP(runtimeTask: RuntimeTask, human: Subject) {
+async function runWithGrantbound(runtimeTask: RuntimeTask, human: Subject) {
   const agent = subject(`agent:${runtimeTask.agentId}`, { role: runtimeTask.role }, true);
   const view = await grantbound.project({ subject: agent, goal: runtimeTask.goal, context: runtimeTask.context });
   const runtimeRequest = await runtime.plan({ goal: runtimeTask.goal, tools: view.capabilities });

@@ -39,7 +39,7 @@ Runnable hosts live in [`examples/`](examples/README.md): Meridian (CRM), Clearl
 
 ## Install
 
-Until public npm is available, install `0.3.0` from GitHub Packages with a GitHub PAT that has `read:packages` (authorize SSO for the Capability-UI org if required). Do not commit the token.
+Until public npm is available, install `0.3.0` from GitHub Packages with a GitHub PAT that has `read:packages` (authorize SSO for the Grantbound org if required). Do not commit the token.
 
 ```ini
 # .npmrc
