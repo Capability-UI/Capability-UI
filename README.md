@@ -12,7 +12,7 @@ Grantbound Core (`@grantbound/core`) does not create, host, schedule, or manage 
 
 ## Implementation status
 
-Version `0.3.0` is a dependency-free protocol runtime with an in-memory reference engine and SQLite/PostgreSQL persistence primitives. It requires Node.js 22.5 or newer. SQLite is the recommended embedded backend: `openNodeSqlite()` (over Node's built-in `node:sqlite`, no extra dependency), `GRANTBOUND_SQLITE_SCHEMA`, and `SqliteGrantboundPersistence` implement the `GrantboundPersistence` interface; `PostgresPersistence` remains available for server deployments. It implements the Grantbound semantic core: resource and capability registration, deterministic policy evaluation, authorized views, field redaction, guarded execution, keyed confirmation hashes, subject-bound action tokens, delegation, subscriptions, MCP JSON-RPC mapping, adapter contracts, and receipts.
+Version `0.4.0` is a dependency-free protocol runtime with an in-memory reference engine and SQLite/PostgreSQL persistence primitives. It requires Node.js 22.5 or newer. SQLite is the recommended embedded backend: `openNodeSqlite()` (over Node's built-in `node:sqlite`, no extra dependency), `GRANTBOUND_SQLITE_SCHEMA`, and `SqliteGrantboundPersistence` implement the `GrantboundPersistence` interface; `PostgresPersistence` remains available for server deployments. It implements the Grantbound semantic core: resource and capability registration, deterministic policy evaluation, authorized views, field redaction, guarded execution, keyed confirmation hashes, subject-bound action tokens, delegation, subscriptions, MCP JSON-RPC mapping, adapter contracts, and receipts.
 
 Grantbound does not currently persist resources or policies to SQL by itself. The host application owns database schemas, migrations, policy loading, transaction boundaries, durable receipt storage, authentication, and provider handlers. The Docusaurus site includes a PostgreSQL schema and repository design in [Grantbound data model](docs/docs/architecture/data-model.md).
 
@@ -45,7 +45,7 @@ Runnable hosts live in [`examples/`](examples/README.md): Meridian (CRM), Clearl
 
 ## Install
 
-Until public npm is available, install `0.3.0` from GitHub Packages with a GitHub PAT that has `read:packages` (authorize SSO for the Grantbound org if required). Do not commit the token.
+Until public npm is available, install `0.4.0` from GitHub Packages with a GitHub PAT that has `read:packages` (authorize SSO for the Grantbound org if required). Do not commit the token.
 
 ```ini
 # .npmrc
@@ -54,7 +54,7 @@ Until public npm is available, install `0.3.0` from GitHub Packages with a GitHu
 ```
 
 ```bash
-npm i @grantbound/core@0.3.0
+npm i @grantbound/core@0.4.0
 ```
 
 Maintainer publish steps: [docs/developer/publishing.md](docs/developer/publishing.md).

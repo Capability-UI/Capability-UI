@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0
+
+First full Grantbound release of `@grantbound/core` from `main`, including protocol upgrades, security hardening, and complete Grantbound naming across the runtime, CLI, SQL schemas, docs, and examples.
+
+### Grantbound Rebrand
+
+- Renamed the package, CLI binaries (`grantbound`, `gb`), error codes (`GB_NOT_AUTHORIZED`), SQL schemas (`sql/001_grantbound_initial.sql`, `sql/002_grantbound_receipts_operation.sql`, `gb_subjects`), MCP metadata namespace (`initialize._grantbound`), and core runtime/persistence exports (`Grantbound`, `GrantboundPersistence`, `SqliteGrantboundPersistence`, `migrateSqliteGrantboundSchema`) to Grantbound.
+
+### Protocol Upgrades
+
+- **On-behalf-of (OBO) human approver provenance:** Human approvers can confirm agent-prepared actions with explicit `approvedBy` and OBO provenance recorded on receipts.
+- **Strict attenuated delegation:** Added `parentGrantId` and `maxDepth` support for sub-delegations across `project`, `read`, and `execute`.
+- **Information-flow controls and declarative policies:** Added taint tags, `sensitivityCeiling` enforcement, and declarative AST policy conditions persisted and hydrated by `SqliteGrantboundPersistence`.
+- **Execution and streaming controls:** Added `executeWithResult`, `uiHints`, strict schema validation, `rateLimit`, `budgetCap`, `AbortSignal`, `onProgress`, `subscribeView`, and remote MCP mounting via `mountMCP` / `mountMCPAsync`.
+
+### Security Hardening
+
+- Prevented agents from self-confirming `human_review` or `explicit` capabilities without an authenticated human approver.
+- Cascading parent-to-child delegation revocation rejects revoked chains end to end.
+- Enforced wildcard subset, scope superset, and purpose preservation on sub-delegation, and closed purpose omission bypasses on `read()`.
+- Rejected negative `budgetUnits` and ensured `CONFIRMATION_REQUIRED` does not burn `rateLimit` slots.
+- Idempotency cache respects policy revocation, invalid regex conditions fail closed, and `subject()` infers `service` and `group` types accurately.
+- SQLite persistence now round-trips `reversibleBy`, OBO provenance, `delegationChain`, `approvedBy`, `taint`, and delegation `parentGrantId` / `maxDepth`.
+
 ## 0.3.0
 
 Requires Node.js 22.5 or newer (`engines.node` is `>=22.5`, `.nvmrc` is `22`). Core uses the built-in `node:sqlite` module. Package CI now installs Node from `.nvmrc`.
