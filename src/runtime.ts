@@ -18,7 +18,7 @@ export type RequestContext = Scope & {
   purpose?: string;
   channel?: string;
   now?: Date;
-  taint?: string[];
+  provenance?: string[];
   sensitivityCeiling?: Sensitivity;
   onBehalfOf?: { id: string; type: ActorType };
   budgetUnits?: number;
@@ -74,7 +74,7 @@ export interface Resource {
   sensitivity: Sensitivity;
   description?: string;
   schema: JsonSchema; owner?: string; metadata?: Record<string, unknown>;
-  taintTags?: string[];
+  provenanceTags?: string[];
   read?: (request: { subject: Subject; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; context: RequestContext }) => Promise<unknown[]>;
 }
 export interface Capability extends Resource {
@@ -106,7 +106,7 @@ export interface Receipt {
   onBehalfOf?: { id: string; type: ActorType };
   delegationChain?: string[];
   approvedBy?: string;
-  taint?: string[];
+  provenance?: string[];
   capability: string;
   /** Present on every newly written receipt. Optional so stored 0.2.x rows still type-check. */
   operation?: Operation;
@@ -713,7 +713,7 @@ export class Grantbound {
     return { viewId: this.nonce(), subjectId: request.subject.id, goal: request.goal, purpose: request.context.purpose, generatedAt: this.clock().toISOString(), policyVersion: this.policy.version(), resources, capabilities, globalObligations: [] };
   }
 
-  async read(request: { subject: Subject; resource: string; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; purpose?: string; delegation?: DelegationGrant; context: RequestContext }): Promise<{ items: unknown[]; receiptId: string; taintTags: string[] }> {
+  async read(request: { subject: Subject; resource: string; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; purpose?: string; delegation?: DelegationGrant; context: RequestContext }): Promise<{ items: unknown[]; receiptId: string; provenanceTags: string[] }> {
     const resource = this.resources.get(request.resource); if (!resource?.read) throw new Error('GB_RESOURCE_NOT_READABLE');
     const purpose = request.purpose ?? request.context.purpose;
     let decision = await this.authorize({ subject: request.subject, operation: 'read', resource, scope: request.scope, purpose, context: request.context });
@@ -732,25 +732,25 @@ export class Grantbound {
       }
     }
     if (decision.effect !== 'allow') {
-      await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: request.context.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], taint: request.context.taint, decision });
+      await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: request.context.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], provenance: request.context.provenance, decision });
       throw new Error(`GB_NOT_AUTHORIZED:${decision.reasonCode}`);
     }
     const raw = await resource.read({ subject: request.subject, query: request.query, fields: request.fields, scope: request.scope, context: request.context });
     const fields = decision.obligations.filter(o => o.type === 'redact').flatMap(o => o.fields); const items = raw.map(item => redactValue(item, fields));
-    const taintTags = [...new Set([...(resource.taintTags ?? []), ...(resource.sensitivity === 'restricted' ? ['restricted_data'] : [])])];
+    const provenanceTags = [...new Set([...(resource.provenanceTags ?? []), ...(resource.sensitivity === 'restricted' ? ['restricted_data'] : [])])];
     const receipt = await this.record({
       status: 'succeeded',
       actor: receiptActor(request.subject),
       onBehalfOf: request.context.onBehalfOf,
       delegationChain: usedGrant ? this.delegationChainFor(usedGrant) : undefined,
-      taint: taintTags.length ? taintTags : request.context.taint,
+      provenance: provenanceTags.length ? provenanceTags : request.context.provenance,
       capability: resource.id,
       operation: 'read',
       resourceRefs: [{ id: resource.id }],
       inputHash: hash({ query: request.query, fields: request.fields, scope: request.scope }, this.confirmationKey),
       decision,
     });
-    return { items, receiptId: receipt.id, taintTags };
+    return { items, receiptId: receipt.id, provenanceTags };
   }
 
   async prepare(request: { subject: Subject; capability: string; input: unknown; scope?: Scope; purpose?: string; context: RequestContext }): Promise<{ request: ExecutionRequest; inputHash: string; preview: { capability: string; input: unknown; sideEffects: string[]; risk: Risk; uiHints?: UiHints }; obligations: Obligation[] }> {
@@ -822,48 +822,48 @@ export class Grantbound {
     const capability = this.capabilities.get(request.capability);
     const actor = receiptActor(request.subject);
     const onBehalfOf = request.onBehalfOf ?? request.context.onBehalfOf;
-    const taint = request.context.taint;
+    const provenance = request.context.provenance;
     const purpose = request.purpose ?? request.context.purpose;
     const inputHash = capability
       ? canonicalConfirmationHash({ capability: capability.id, operation: capability.operation, input: request.input, policyVersion: this.policy.version() }, this.confirmationKey)
       : canonicalConfirmationHash({ capability: request.capability, operation: request.operation ?? 'execute', input: request.input, policyVersion: this.policy.version() }, this.confirmationKey);
     if (!capability) {
-      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: request.capability, operation: request.operation ?? 'execute', inputHash, decision: await this.authorize({ ...request, purpose, operation: request.operation ?? 'execute', resource: { id: request.capability } }) }) };
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: request.capability, operation: request.operation ?? 'execute', inputHash, decision: await this.authorize({ ...request, purpose, operation: request.operation ?? 'execute', resource: { id: request.capability } }) }) };
     }
     const operation = capability.operation;
     const refs = resourceRefsFor(operation, capability.id, request.input);
     if (operation === 'move') {
       const body = asRecord(request.input);
       if (typeof body?.id !== 'string' || typeof body.toType !== 'string') {
-        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_INPUT') }) };
+        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_INPUT') }) };
       }
     }
-    if (capability.idempotency === 'required' && !request.idempotencyKey) return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'IDEMPOTENCY_KEY_REQUIRED') }) };
+    if (capability.idempotency === 'required' && !request.idempotencyKey) return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'IDEMPOTENCY_KEY_REQUIRED') }) };
     if (request.actionToken) {
       const token = this.actionTokens.get(request.actionToken);
       if (!token || token.capability !== capability.id || token.subjectId !== request.subject.id || token.audience !== (request.context.channel ?? 'default') || token.policyVersion !== this.policy.version() || token.expiresAt <= this.clock().getTime()) {
-        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_ACTION_TOKEN') }) };
+        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_ACTION_TOKEN') }) };
       }
     }
     const delegated = !!request.delegation;
     if (delegated && !this.validDelegation(request.delegation!, request, capability)) {
-      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_DELEGATION') }) };
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_DELEGATION') }) };
     }
     if (request.requestId) {
       const memPrepared = this.prepared.get(request.requestId);
       if (memPrepared && memPrepared.policyVersion !== this.policy.version()) {
-        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
+        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
       }
       if (!memPrepared && this.persistence) {
         const persistedPrepared = await this.persistence.preparedAction(request.requestId).catch(() => undefined);
         if (persistedPrepared && (persistedPrepared.policyVersion !== this.policy.version() || persistedPrepared.consumedAt)) {
-          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
         }
       }
     }
     const errors = validateSchema(request.input, capability.inputSchema);
     if (errors.length) {
-      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_INPUT') }) };
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_INPUT') }) };
     }
     let decision = await this.authorize({ ...request, purpose, operation, resource: capability, proposedInput: request.input });
     let usedGrant = request.delegation;
@@ -876,12 +876,12 @@ export class Grantbound {
       }
     }
     if (decision.effect !== 'allow') {
-      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision }) };
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision }) };
     }
     // Check confirmation BEFORE consuming rate_limit or budget_cap slots, and before returning cached idempotency
     const requiresConfirmation = capability.confirmation !== 'none' || decision.obligations.some(obligation => obligation.type === 'preview_changes' || obligation.type === 'human_review' || obligation.type === 'require_confirmation');
     if (requiresConfirmation && !(await this.verifyConfirmation(request.confirmation, inputHash, request, capability, decision))) {
-      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' } }) };
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' } }) };
     }
     // Return cached idempotent response only AFTER current policy/confirmation authorization succeeds
     if (request.idempotencyKey) {
@@ -898,18 +898,18 @@ export class Grantbound {
         const key = `${request.subject.id}:${capability.id}`;
         const recent = (this.rateLimitWindows.get(key) ?? []).filter(ts => nowMs - ts < obligation.windowMs);
         if (recent.length >= obligation.maxCalls) {
-          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'RATE_LIMIT_EXCEEDED' } }) };
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'RATE_LIMIT_EXCEEDED' } }) };
         }
         pendingRateLimits.push({ key, next: [...recent, nowMs] });
       } else if (obligation.type === 'budget_cap') {
         const key = `${request.subject.id}:${capability.id}`;
         const units = request.context.budgetUnits ?? 1;
         if (typeof units !== 'number' || !Number.isFinite(units) || units <= 0) {
-          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'INVALID_BUDGET_UNITS' } }) };
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'INVALID_BUDGET_UNITS' } }) };
         }
         const spent = this.budgetSpent.get(key) ?? 0;
         if (spent + units > obligation.maxUnits) {
-          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'BUDGET_EXCEEDED' } }) };
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'BUDGET_EXCEEDED' } }) };
         }
         pendingBudgets.push({ key, next: spent + units });
       }
@@ -922,7 +922,7 @@ export class Grantbound {
     try {
       const result = await capability.handler(request.input, { ...request.context, requestId: decision.requestId, idempotencyKey: request.idempotencyKey, actorId: request.subject.id, signal: request.signal, onProgress: request.onProgress });
       const resultSummary = this.summarizeResult({ operation, capability: capability.id, status: 'succeeded', result });
-      const receipt = await this.record({ status: 'succeeded', actor, onBehalfOf, delegationChain, approvedBy, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision, reversibleBy: capability.reversibility !== 'irreversible' ? capability.reverseCapability : undefined, resultSummary });
+      const receipt = await this.record({ status: 'succeeded', actor, onBehalfOf, delegationChain, approvedBy, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision, reversibleBy: capability.reversibility !== 'irreversible' ? capability.reverseCapability : undefined, resultSummary });
       if (request.requestId) {
         this.prepared.delete(request.requestId);
         if (this.persistence?.consumePreparedAction) {
@@ -933,7 +933,7 @@ export class Grantbound {
       return { receipt, result };
     } catch (error) {
       const result = { error: error instanceof Error ? error.message : 'unknown error' };
-      const receipt = await this.record({ status: 'failed', actor, onBehalfOf, delegationChain, approvedBy, taint, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, reasonCode: 'HANDLER_FAILED' }, resultSummary: this.summarizeResult({ operation, capability: capability.id, status: 'failed', result }) });
+      const receipt = await this.record({ status: 'failed', actor, onBehalfOf, delegationChain, approvedBy, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, reasonCode: 'HANDLER_FAILED' }, resultSummary: this.summarizeResult({ operation, capability: capability.id, status: 'failed', result }) });
       return { receipt, result };
     }
   }
@@ -1170,8 +1170,8 @@ export const conditions = {
   /** Declarative (serializable) condition helpers */
   inputPrefix: (field: string, prefix: string): DeclarativeCondition => ({ field: `input.${field}`, op: 'prefix', value: prefix }),
   inputEq: (field: string, value: unknown): DeclarativeCondition => ({ field: `input.${field}`, op: 'eq', value }),
-  taintAbsent: (tag: string): DeclarativeCondition => ({ field: 'context.taint', op: 'absent', value: tag }),
-  taintPresent: (tag: string): DeclarativeCondition => ({ field: 'context.taint', op: 'present', value: tag }),
+  provenanceAbsent: (tag: string): DeclarativeCondition => ({ field: 'context.provenance', op: 'absent', value: tag }),
+  provenancePresent: (tag: string): DeclarativeCondition => ({ field: 'context.provenance', op: 'present', value: tag }),
 };
 
 export const requireConfirmation = (mode: ConfirmationMode = 'explicit'): Obligation => ({ type: 'require_confirmation', mode });

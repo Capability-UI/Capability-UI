@@ -306,7 +306,7 @@ test('idempotency respects policy revocation, invalid regex fails closed, and su
   assert.equal(dec.effect, 'deny');
 });
 
-test('SQLite persistence round-trips reversibleBy, OBO provenance, delegationChain, approvedBy, taint, and delegation parentGrantId/maxDepth', async () => {
+test('SQLite persistence round-trips reversibleBy, OBO provenance, delegationChain, approvedBy, provenance, and delegation parentGrantId/maxDepth', async () => {
   const handle = openNodeSqlite(':memory:');
   handle.exec(GRANTBOUND_SQLITE_SCHEMA);
   const p = new SqliteGrantboundPersistence(handle.client);
@@ -319,7 +319,7 @@ test('SQLite persistence round-trips reversibleBy, OBO provenance, delegationCha
     onBehalfOf: { id: 'user:alice', type: 'user' },
     delegationChain: ['g1', 'g2'],
     approvedBy: 'user:alice',
-    taint: ['untrusted_external'],
+    provenance: ['untrusted_external'],
     capability: 'workspace.write',
     operation: 'execute',
     resourceRefs: [{ id: 'workspace.write' }],
@@ -334,7 +334,7 @@ test('SQLite persistence round-trips reversibleBy, OBO provenance, delegationCha
   assert.deepEqual(loaded?.onBehalfOf, { id: 'user:alice', type: 'user' });
   assert.deepEqual(loaded?.delegationChain, ['g1', 'g2']);
   assert.equal(loaded?.approvedBy, 'user:alice');
-  assert.deepEqual(loaded?.taint, ['untrusted_external']);
+  assert.deepEqual(loaded?.provenance, ['untrusted_external']);
 
   await p.appendDelegation({
     id: 'g2',

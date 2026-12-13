@@ -101,7 +101,7 @@ create table if not exists gb_receipts (
   on_behalf_of jsonb,
   delegation_chain jsonb,
   approved_by text,
-  taint jsonb,
+  provenance jsonb,
   capability_id text not null,
   operation text,
   resource_refs jsonb,
