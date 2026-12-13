@@ -8,6 +8,15 @@ on:
       - 'v*.*.*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_package:
+        description: 'Publish to GitHub Packages'
+        type: boolean
+        default: true
+      upload_release_tarball:
+        description: 'Attach prebuilt .tgz tarball and checksums to GitHub Release'
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -42,7 +51,7 @@ jobs:
   publish:
     name: Publish to GitHub Packages
     needs: test
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish_package) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -77,3 +86,49 @@ jobs:
         run: npm publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-release-tarball:
+    name: Upload tarball to GitHub Release
+    needs: test
+    if: (github.event_name == 'workflow_dispatch' && inputs.upload_release_tarball) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Pack tarball and checksums
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          tag="v${version}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] && [ "${GITHUB_REF_NAME}" != "${tag}" ]; then
+            echo "Git tag ${GITHUB_REF_NAME} does not match package.json version ${version}"
+            exit 1
+          fi
+          mkdir -p dist/release
+          tarball="$(npm pack --pack-destination dist/release | tail -n 1)"
+          (cd dist/release && sha256sum "${tarball}" > checksums.txt)
+          echo "RELEASE_TAG=${tag}" >> "$GITHUB_ENV"
+          echo "TARBALL_PATH=dist/release/${tarball}" >> "$GITHUB_ENV"
+
+      - name: Upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${TARBALL_PATH}" dist/release/checksums.txt --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${TARBALL_PATH}" dist/release/checksums.txt --title "${RELEASE_TAG}" --generate-notes
+          fi
