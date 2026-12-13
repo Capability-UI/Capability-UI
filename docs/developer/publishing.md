@@ -52,16 +52,16 @@ A tag `vX.Y.Z` must match `package.json` `version`. Republishing the same versio
 
 ### Public install (no PAT required)
 
-Install the prebuilt tarball from GitHub Releases:
+Install the prebuilt tarball from GitHub Releases (pass `--allow-remote=all` on npm 12+):
 
 ```bash
-npm i https://github.com/Grantbound/grantbound/releases/download/v0.4.0/grantbound-core-0.4.0.tgz
+npm i --allow-remote=all https://github.com/Grantbound/grantbound/releases/download/v0.4.0/grantbound-core-0.4.0.tgz
 ```
 
-Or install directly from the public GitHub tag:
+Or install directly from the public GitHub tag (pass `--allow-git=all` on npm 12+):
 
 ```bash
-npm i github:Grantbound/grantbound#v0.4.0
+npm i --allow-git=all github:Grantbound/grantbound#v0.4.0
 ```
 
 ### Optional: GitHub Packages registry
