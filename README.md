@@ -45,7 +45,19 @@ Runnable hosts live in [`examples/`](examples/README.md): Meridian (CRM), Clearl
 
 ## Install
 
-Until public npm is available, install `0.4.0` from GitHub Packages with a GitHub PAT that has `read:packages` (authorize SSO for the Grantbound org if required). Do not commit the token.
+Install `0.4.0` directly from the public GitHub Release tarball (no token or `.npmrc` required):
+
+```bash
+npm i https://github.com/Grantbound/grantbound/releases/download/v0.4.0/grantbound-core-0.4.0.tgz
+```
+
+Or install directly from the public GitHub tag:
+
+```bash
+npm i github:Grantbound/grantbound#v0.4.0
+```
+
+Alternatively, `@grantbound/core` is mirrored on GitHub Packages (`npm.pkg.github.com`). Because GitHub Packages' npm registry requires authentication even for public packages, installing from GitHub Packages requires a personal access token (classic) with `read:packages` (do not commit the token):
 
 ```ini
 # .npmrc

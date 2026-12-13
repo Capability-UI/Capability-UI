@@ -12,7 +12,19 @@ import TabItem from '@theme/TabItem';
 
 Grantbound is distributed as a TypeScript package with no runtime dependency on a UI library, database, MCP SDK, or agent framework.
 
-Until public npm is available, install from GitHub Packages (`@grantbound` scope, org `Grantbound`) using a PAT with `read:packages`. Do not commit the token.
+Install `0.4.0` directly from the public GitHub Release tarball (no token or `.npmrc` required):
+
+```bash
+npm i https://github.com/Grantbound/grantbound/releases/download/v0.4.0/grantbound-core-0.4.0.tgz
+```
+
+Or install from the public GitHub tag:
+
+```bash
+npm i github:Grantbound/grantbound#v0.4.0
+```
+
+If you prefer GitHub Packages (`npm.pkg.github.com`), GitHub's npm registry requires a classic PAT with `read:packages` even for public packages (do not commit the token):
 
 ```ini
 # .npmrc
@@ -21,7 +33,7 @@ Until public npm is available, install from GitHub Packages (`@grantbound` scope
 ```
 
 ```bash
-npm i @grantbound/core@0.3.0
+npm i @grantbound/core@0.4.0
 ```
 
 ## Requirements
@@ -30,7 +42,6 @@ npm i @grantbound/core@0.3.0
 - TypeScript 5.6 or newer for TypeScript projects
 - A host authentication system
 - A resource adapter for data-backed resources
-- A GitHub PAT with `read:packages` while the package is only on GitHub Packages
 
 For a project that compiles ESM TypeScript:
 
@@ -42,7 +53,7 @@ For a project that compiles ESM TypeScript:
     "test": "node --test"
   },
   "dependencies": {
-    "@grantbound/core": "^0.3.0"
+    "@grantbound/core": "https://github.com/Grantbound/grantbound/releases/download/v0.4.0/grantbound-core-0.4.0.tgz"
   }
 }
 ```
