@@ -1,4 +1,4 @@
--- Grantbound PostgreSQL reference migration
+-- Grantbound PostgreSQL reference migration (v0.5.0)
 -- The application must still provide authentication, handler registration,
 -- transaction management, and policy-condition decoding.
 create extension if not exists pgcrypto;
@@ -42,16 +42,19 @@ create table if not exists gb_capabilities (
 create table if not exists gb_policies (
   id uuid primary key default gen_random_uuid(),
   policy_key text not null unique,
-  effect text not null check (effect in ('allow', 'deny')),
+  effect text not null check (effect in ('allow', 'deny', 'escalate')),
   principal jsonb not null,
   operation jsonb not null,
-  resource_id text not null references gb_resources(id),
+  resource_id text not null,
   scope jsonb,
   conditions jsonb not null default '[]'::jsonb,
   obligations jsonb not null default '[]'::jsonb,
   priority integer not null,
+  system boolean not null default false,
   version text not null default '1',
   expires_at timestamptz,
+  valid_during_starts_at timestamptz,
+  valid_during_ends_at timestamptz,
   active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -64,10 +67,13 @@ create table if not exists gb_delegation_grants (
   id text primary key,
   from_subject_id text not null references gb_subjects(id),
   to_subject_id text not null references gb_subjects(id),
-  capability_id text not null references gb_capabilities(resource_id),
+  from_subject_json jsonb,
+  to_subject_json jsonb,
+  capability_id text not null,
   operations jsonb not null,
   scope jsonb,
   purpose text,
+  obligations jsonb,
   issued_at timestamptz not null default now(),
   expires_at timestamptz not null,
   revoked_at timestamptz,
@@ -76,13 +82,13 @@ create table if not exists gb_delegation_grants (
   metadata jsonb not null default '{}'::jsonb
 );
 
-create index if not exists cup_grants_recipient_expiry
+create index if not exists gb_grants_recipient_expiry
   on gb_delegation_grants (to_subject_id, expires_at) where revoked_at is null;
 
 create table if not exists gb_prepared_actions (
   request_id uuid primary key,
   subject_id text not null references gb_subjects(id),
-  capability_id text not null references gb_capabilities(resource_id),
+  capability_id text not null,
   input_hash text not null,
   input_json jsonb not null,
   decision jsonb not null,
@@ -91,6 +97,9 @@ create table if not exists gb_prepared_actions (
   expires_at timestamptz,
   consumed_at timestamptz
 );
+
+create index if not exists gb_prepared_expires
+  on gb_prepared_actions (expires_at) where consumed_at is null;
 
 create table if not exists gb_receipts (
   id uuid primary key,
@@ -110,11 +119,17 @@ create table if not exists gb_receipts (
   confirmation jsonb,
   result_summary jsonb,
   reversible_by text,
+  reversed_at timestamptz,
+  seq integer,
+  prev_hash text,
+  event_hash text,
+  signature text,
   created_at timestamptz not null
 );
 
 create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
-create index if not exists cup_receipts_request on gb_receipts(request_id);
+create index if not exists gb_receipts_capability_time on gb_receipts(capability_id, created_at desc);
+create index if not exists gb_receipts_request on gb_receipts(request_id);
 
 create table if not exists gb_policy_revisions (
   singleton boolean primary key default true check (singleton),

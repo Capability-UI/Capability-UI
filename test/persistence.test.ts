@@ -231,26 +231,21 @@ test('postgres appendReceipt upserts a missing signed-in actor then inserts the 
   assert.deepEqual(inserted, ['denied-1']);
 });
 
-test('postgres persistence: scrubReceiptsForResource issues an update', async () => {
+test('postgres persistence: scrubReceiptsForResource issues a single SQL update without N+1 select', async () => {
   const calls: Array<{ sql: string; values?: readonly unknown[] }> = [];
   const db = {
     query: async <T>(sql: string, values?: readonly unknown[]) => {
       calls.push({ sql, values });
-      if (/from gb_receipts/i.test(sql) && /select/i.test(sql)) {
-        return {
-          rows: [{
-            id: 'r1', request_id: 'req', status: 'succeeded', actor_id: 'user:john', actor_type: 'user',
-            capability_id: 'notes.john', operation: 'read', resource_refs: [{ id: 'notes.john' }],
-            input_hash: 'h', decision: { requestId: 'req', effect: 'allow', reasonCode: 'ALLOWED', matchedPolicies: [], obligations: [], policyVersion: 'policy-0' },
-            result_summary: { title: 'secret' }, created_at: new Date().toISOString(),
-          }] as T[],
-        };
+      if (/update gb_receipts/i.test(sql) && /returning id/i.test(sql)) {
+        return { rows: [{ id: 'r1' }] as T[] };
       }
       return { rows: [] as T[] };
     },
   };
   const store = new PostgresPersistence(db);
   assert.equal(await store.scrubReceiptsForResource('notes.john'), 1);
-  assert.ok(calls.some(call => /update gb_receipts set result_summary = null/i.test(call.sql)));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!.sql, /update gb_receipts\s+set result_summary = null/i);
+  assert.match(calls[0]!.sql, /confirmation = null/i);
 });
 

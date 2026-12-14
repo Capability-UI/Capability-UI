@@ -7,6 +7,7 @@ export type ResourceType = 'data' | 'capability' | 'workflow' | 'view' | 'agent'
 export type Sensitivity = 'public' | 'personal' | 'confidential' | 'restricted';
 export type Risk = 'low' | 'medium' | 'high' | 'critical';
 export type Effect = 'allow' | 'deny';
+export type PolicyEffect = Effect | 'escalate';
 export type Visibility = 'hidden' | 'listed' | 'inspectable' | 'readable' | 'usable';
 export type JsonSchema = Record<string, unknown>;
 export type SideEffect = string;
@@ -22,6 +23,7 @@ export type RequestContext = Scope & {
   sensitivityCeiling?: Sensitivity;
   onBehalfOf?: { id: string; type: ActorType };
   budgetUnits?: number;
+  tenantId?: string;
 };
 
 export interface Subject { id: string; type: 'user' | 'agent' | 'service' | 'group'; authenticated: boolean; attributes: Record<string, unknown>; }
@@ -86,8 +88,10 @@ export interface Capability extends Resource {
   handler: (input: unknown, context: ExecutionContext) => Promise<unknown>;
 }
 export interface Policy {
-  id: string; effect: Effect; principal: PrincipalSelector; operation: Operation | Operation[]; resource: ResourceRef;
+  id: string; effect: PolicyEffect; principal: PrincipalSelector; operation: Operation | Operation[]; resource: ResourceRef;
   scope?: Scope; conditions?: Condition[]; obligations?: Obligation[]; priority: number; expiresAt?: string; validDuring?: TimeWindow; version?: string;
+  /** Marks a system-level policy (such as a Priority-50 guardrail) protected from custom policy priority clamping. */
+  system?: boolean;
 }
 export type PolicyInput = Omit<Policy, 'effect'>;
 export interface AuthorizationRequest { requestId?: string; subject: Subject; operation: Operation; resource: ResourceRef; scope?: Scope; proposedInput?: unknown; purpose?: string; context: RequestContext; }
@@ -117,28 +121,140 @@ export interface Receipt {
   confirmation?: Confirmation;
   resultSummary?: unknown;
   reversibleBy?: string;
+  reversedAt?: string;
+  /** Monotonic sequence & SHA-256 tamper-evident hash chain fields (populated when hash-chaining is enabled). */
+  seq?: number;
+  prevHash?: string;
+  eventHash?: string;
+  /** Optional host cryptographic signature (e.g. Ed25519 / KMS / 21 CFR Part 11). */
+  signature?: string;
   createdAt: string;
 }
-export interface DelegationGrant { id: string; from: Subject; to: Subject; capability: string; operations: Operation[]; scope?: Scope; purpose?: string; expiresAt: string; parentGrantId?: string; maxDepth?: number; }
+export interface DelegationGrant {
+  id: string;
+  from: Subject;
+  to: Subject;
+  capability: string;
+  operations: Operation[];
+  scope?: Scope;
+  purpose?: string;
+  obligations?: Obligation[];
+  expiresAt: string;
+  parentGrantId?: string;
+  maxDepth?: number;
+}
 export interface ExecutionAdapter { capabilityId: string; invoke(input: unknown, context: ExecutionContext): Promise<unknown>; }
 export interface ResourceAdapter { resourceId: string; read(request: { subject: Subject; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; context: RequestContext }): Promise<unknown[]>; }
-export interface ReceiptQuery { requestId?: string; actorId?: string; capability?: string; status?: Receipt['status']; }
-export interface ReceiptSink { append(receipt: Receipt): Promise<void>; all(): Receipt[]; find?(query: ReceiptQuery): Receipt[]; scrubForResource?(resourceId: string): Receipt[]; }
+export interface ReceiptQuery { requestId?: string; actorId?: string; capability?: string; status?: Receipt['status']; limit?: number; offset?: number; }
+export interface ReceiptChainVerification { valid: boolean; checked: number; brokenAtSeq?: number; brokenReceiptId?: string; }
+export interface ReceiptSink {
+  append(receipt: Receipt): Promise<void>;
+  all(): Receipt[];
+  find?(query: ReceiptQuery): Receipt[];
+  scrubForResource?(resourceId: string): Receipt[];
+  verifyChain?(): ReceiptChainVerification;
+}
 export interface DeniedReceiptContext { operation: Operation; capability: string; actor: Receipt['actor']; reasonCode: string; subject?: Subject; }
 export interface ResultSummaryContext { operation: Operation; capability: string; status: Receipt['status']; result: unknown; }
 export type WriteDeniedReceipts = boolean | ((context: DeniedReceiptContext) => boolean);
 export type ApproverPolicy = (context: { subject: Subject; approver: Subject; capability: Capability; input: unknown }) => boolean | Promise<boolean>;
 
+const GENESIS_RECEIPT_HASH = '0'.repeat(64);
+const DEFAULT_MAX_MEMORY_RECEIPTS = 10_000;
+
+export function computeReceiptHash(receipt: Receipt, prevHash: string): string {
+  const payload = {
+    id: receipt.id,
+    seq: receipt.seq ?? 0,
+    status: receipt.status,
+    actor: receipt.actor,
+    onBehalfOf: receipt.onBehalfOf ?? null,
+    delegationChain: receipt.delegationChain ?? null,
+    approvedBy: receipt.approvedBy ?? null,
+    provenance: receipt.provenance ?? null,
+    capability: receipt.capability,
+    operation: receipt.operation ?? null,
+    resourceRefs: receipt.resourceRefs ?? null,
+    inputHash: receipt.inputHash ?? null,
+    decision: {
+      requestId: receipt.decision.requestId,
+      effect: receipt.decision.effect,
+      reasonCode: receipt.decision.reasonCode,
+      matchedPolicies: receipt.decision.matchedPolicies,
+      obligations: receipt.decision.obligations,
+      policyVersion: receipt.decision.policyVersion,
+      expiresAt: receipt.decision.expiresAt ?? null,
+    },
+    reversibleBy: receipt.reversibleBy ?? null,
+    createdAt: receipt.createdAt,
+    prevHash,
+  };
+  return createHash('sha256').update(JSON.stringify(canonicalize(JSON.parse(JSON.stringify(payload))))).digest('hex');
+}
+
+export function verifyReceiptChain(receipts: readonly Receipt[]): ReceiptChainVerification {
+  let prevHash = GENESIS_RECEIPT_HASH;
+  let checked = 0;
+  for (const receipt of receipts) {
+    if (!receipt.eventHash || !receipt.prevHash) continue;
+    checked++;
+    if (receipt.prevHash !== prevHash) {
+      return { valid: false, checked, brokenAtSeq: receipt.seq, brokenReceiptId: receipt.id };
+    }
+    const expected = computeReceiptHash(receipt, prevHash);
+    if (!hashesMatch(receipt.eventHash, expected)) {
+      return { valid: false, checked, brokenAtSeq: receipt.seq, brokenReceiptId: receipt.id };
+    }
+    prevHash = receipt.eventHash;
+  }
+  return { valid: true, checked };
+}
+
 export class MemoryReceiptSink implements ReceiptSink {
   private readonly entries: Receipt[] = [];
-  async append(receipt: Receipt) { this.entries.push(receipt); }
+  private readonly maxEntries: number;
+  private readonly hashChain: boolean;
+  private lastHash = GENESIS_RECEIPT_HASH;
+  private nextSeq = 0;
+
+  constructor(options: { maxEntries?: number; hashChain?: boolean } = {}) {
+    this.maxEntries = options.maxEntries ?? DEFAULT_MAX_MEMORY_RECEIPTS;
+    this.hashChain = options.hashChain ?? true;
+  }
+
+  async append(receipt: Receipt) {
+    if (this.hashChain && !receipt.eventHash) {
+      const seq = ++this.nextSeq;
+      const prevHash = this.lastHash;
+      receipt.seq = seq;
+      receipt.prevHash = prevHash;
+      receipt.eventHash = computeReceiptHash(receipt, prevHash);
+      this.lastHash = receipt.eventHash;
+    } else if (receipt.eventHash) {
+      this.lastHash = receipt.eventHash;
+      if (typeof receipt.seq === 'number' && receipt.seq > this.nextSeq) this.nextSeq = receipt.seq;
+    }
+    this.entries.push(receipt);
+    if (this.maxEntries > 0 && this.entries.length > this.maxEntries) {
+      this.entries.splice(0, this.entries.length - this.maxEntries);
+    }
+  }
   all() { return [...this.entries]; }
   find(query: ReceiptQuery) {
-    return this.entries.filter(r =>
+    const filtered = this.entries.filter(r =>
       (!query.requestId || r.decision.requestId === query.requestId)
       && (!query.actorId || r.actor.id === query.actorId)
       && (!query.capability || r.capability === query.capability)
       && (!query.status || r.status === query.status));
+    if (query.offset !== undefined || query.limit !== undefined) {
+      const start = Math.max(0, query.offset ?? 0);
+      const end = query.limit !== undefined ? start + Math.max(0, query.limit) : undefined;
+      return filtered.slice(start, end);
+    }
+    return filtered;
+  }
+  verifyChain(): ReceiptChainVerification {
+    return verifyReceiptChain(this.entries);
   }
   /** Drop summaries and confirmation material from receipts that reference a resource id. */
   scrubForResource(resourceId: string): Receipt[] {
@@ -146,6 +262,102 @@ export class MemoryReceiptSink implements ReceiptSink {
       const receipt = this.entries[i]!;
       if (receiptReferencesResource(receipt, resourceId)) this.entries[i] = stripReceiptContent(receipt);
     }
+    return this.all();
+  }
+}
+
+/**
+ * Durable ReceiptSink backed by GrantboundPersistence with an in-memory bounded mirror
+ * and SHA-256 tamper-evident hash chaining. Automatically wired by Grantbound when
+ * `options.persistence` is provided without a custom `options.receipts`.
+ */
+export class PersistentReceiptSink implements ReceiptSink {
+  private readonly mirror: Receipt[] = [];
+  private readonly seen = new Set<string>();
+  private readonly maxMirrorEntries: number;
+  private readonly hashChain: boolean;
+  private lastHash = GENESIS_RECEIPT_HASH;
+  private nextSeq = 0;
+
+  constructor(
+    private readonly persistence: GrantboundPersistence,
+    options: { maxMirrorEntries?: number; hashChain?: boolean } = {},
+  ) {
+    this.maxMirrorEntries = options.maxMirrorEntries ?? DEFAULT_MAX_MEMORY_RECEIPTS;
+    this.hashChain = options.hashChain ?? true;
+  }
+
+  async hydrate(): Promise<void> {
+    const existing = await this.persistence.receipts({ limit: this.maxMirrorEntries });
+    // persistence.receipts() returns newest-first; restore deterministic chronological order in mirror
+    const chronological = [...existing].reverse().sort((a, b) => {
+      if (typeof a.seq === 'number' && typeof b.seq === 'number' && a.seq !== b.seq) return a.seq - b.seq;
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+    for (const r of chronological) {
+      if (this.seen.has(r.id)) continue;
+      this.seen.add(r.id);
+      this.mirror.push(r);
+      if (r.eventHash) this.lastHash = r.eventHash;
+      if (typeof r.seq === 'number' && r.seq > this.nextSeq) this.nextSeq = r.seq;
+    }
+    if (this.maxMirrorEntries > 0 && this.mirror.length > this.maxMirrorEntries) {
+      const dropped = this.mirror.splice(0, this.mirror.length - this.maxMirrorEntries);
+      for (const r of dropped) this.seen.delete(r.id);
+    }
+  }
+
+  async append(receipt: Receipt): Promise<void> {
+    if (this.hashChain && !receipt.eventHash) {
+      const seq = ++this.nextSeq;
+      const prevHash = this.lastHash;
+      receipt.seq = seq;
+      receipt.prevHash = prevHash;
+      receipt.eventHash = computeReceiptHash(receipt, prevHash);
+      this.lastHash = receipt.eventHash;
+    } else if (receipt.eventHash) {
+      this.lastHash = receipt.eventHash;
+      if (typeof receipt.seq === 'number' && receipt.seq > this.nextSeq) this.nextSeq = receipt.seq;
+    }
+    await this.persistence.appendReceipt(receipt);
+    if (!this.seen.has(receipt.id)) {
+      this.seen.add(receipt.id);
+      this.mirror.push(receipt);
+      if (this.maxMirrorEntries > 0 && this.mirror.length > this.maxMirrorEntries) {
+        const dropped = this.mirror.splice(0, this.mirror.length - this.maxMirrorEntries);
+        for (const r of dropped) this.seen.delete(r.id);
+      }
+    }
+  }
+
+  all(): Receipt[] { return [...this.mirror]; }
+
+  find(query: ReceiptQuery): Receipt[] {
+    const filtered = this.mirror.filter(r =>
+      (!query.requestId || r.decision.requestId === query.requestId)
+      && (!query.actorId || r.actor.id === query.actorId)
+      && (!query.capability || r.capability === query.capability)
+      && (!query.status || r.status === query.status));
+    if (query.offset !== undefined || query.limit !== undefined) {
+      const start = Math.max(0, query.offset ?? 0);
+      const end = query.limit !== undefined ? start + Math.max(0, query.limit) : undefined;
+      return filtered.slice(start, end);
+    }
+    return filtered;
+  }
+
+  verifyChain(): ReceiptChainVerification {
+    return verifyReceiptChain(this.mirror);
+  }
+
+  scrubForResource(resourceId: string): Receipt[] {
+    for (let i = 0; i < this.mirror.length; i++) {
+      const receipt = this.mirror[i]!;
+      if (receiptReferencesResource(receipt, resourceId)) this.mirror[i] = stripReceiptContent(receipt);
+    }
+    void this.persistence.scrubReceiptsForResource(resourceId).catch(error => {
+      console.error('Grantbound persistence scrubReceiptsForResource failed', error);
+    });
     return this.all();
   }
 }
@@ -213,35 +425,64 @@ function digest(payload: string, confirmationKey?: string): string {
 function hash(value: unknown, confirmationKey?: string): string {
   return digest(JSON.stringify(canonicalize(value)), confirmationKey);
 }
-function matchesScope(required: Scope | undefined, actual: Scope | undefined): boolean { return !required || (!!actual && Object.entries(required).every(([key, value]) => Object.hasOwn(actual, key) && actual[key] === value)); }
+function matchesScope(required: Scope | undefined, actual: Scope | undefined): boolean {
+  return !required || (!!actual && Object.entries(required).every(([key, value]) => {
+    if (!Object.hasOwn(actual, key)) return false;
+    const got = actual[key];
+    if (Array.isArray(value) && Array.isArray(got)) {
+      return got.length === value.length && got.every((v, idx) => v === value[idx]);
+    }
+    return got === value;
+  }));
+}
 function matchesPrincipal(selector: PrincipalSelector, subject: Subject): boolean {
-  if ('any' in selector) return selector.any;
+  if ('any' in selector) return selector.any === true;
   if ('id' in selector) return selector.id === subject.id;
   if ('type' in selector) return selector.type === subject.type;
-  return selector.role === subject.attributes.role;
+  if (typeof selector.role !== 'string' || selector.role.length === 0) return false;
+  if (subject.attributes.role === selector.role) return true;
+  return Array.isArray(subject.attributes.roles) && subject.attributes.roles.includes(selector.role);
 }
-function redactValue(value: unknown, paths: string[]): unknown {
-  if (!value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(item => redactValue(item, paths));
-  const root = value as Record<string, unknown>;
-  const output: Record<string, unknown> = { ...root };
+function isPlainDataObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value) || value instanceof Date || value instanceof RegExp || value instanceof Uint8Array || value instanceof Map || value instanceof Set) {
+    return false;
+  }
+  return true;
+}
+function redactValue(value: unknown, paths: string[], seen = new WeakSet<object>()): unknown {
+  if (!value || typeof value !== 'object' || paths.length === 0) return value;
+  if (seen.has(value)) return value;
+  if (Array.isArray(value)) {
+    seen.add(value);
+    return value.map(item => redactValue(item, paths, seen));
+  }
+  if (!isPlainDataObject(value)) return value;
+  seen.add(value);
+  const output: Record<string, unknown> = { ...value };
   for (const path of paths) {
     const [head, ...tail] = path.split('.');
     if (!head || FORBIDDEN_PATH_KEYS.has(head)) continue;
     if (!Object.hasOwn(output, head)) continue;
     if (tail.length === 0) delete output[head];
-    else output[head] = redactPath(output[head], tail);
+    else output[head] = redactPath(output[head], tail, seen);
   }
   return output;
 }
-function redactPath(value: unknown, path: string[]): unknown {
+function redactPath(value: unknown, path: string[], seen = new WeakSet<object>()): unknown {
   if (!value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(item => redactPath(item, path));
-  const output: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  if (seen.has(value)) return value;
+  if (Array.isArray(value)) {
+    seen.add(value);
+    return value.map(item => redactPath(item, path, seen));
+  }
+  if (!isPlainDataObject(value)) return value;
+  seen.add(value);
+  const output: Record<string, unknown> = { ...value };
   const [head, ...tail] = path;
   if (head && !FORBIDDEN_PATH_KEYS.has(head) && Object.hasOwn(output, head)) {
     if (!tail.length) delete output[head];
-    else output[head] = redactPath(output[head], tail);
+    else output[head] = redactPath(output[head], tail, seen);
   }
   return output;
 }
@@ -253,8 +494,11 @@ const SENSITIVITY_RANK: Record<Sensitivity, number> = {
 };
 
 type GlobToken = { kind: 'dstar' } | { kind: 'star' } | { kind: 'lit'; ch: string };
+const globTokenCache = new Map<string, GlobToken[]>();
 
 function tokenizeGlob(pattern: string): GlobToken[] {
+  const cached = globTokenCache.get(pattern);
+  if (cached) return cached;
   const tokens: GlobToken[] = [];
   for (let i = 0; i < pattern.length; i++) {
     if (pattern[i] === '*') {
@@ -276,6 +520,8 @@ function tokenizeGlob(pattern: string): GlobToken[] {
       tokens.push({ kind: 'lit', ch: pattern[i]! });
     }
   }
+  if (globTokenCache.size >= 512) globTokenCache.clear();
+  globTokenCache.set(pattern, tokens);
   return tokens;
 }
 
@@ -419,6 +665,115 @@ function getByPath(root: unknown, path: string): unknown {
   return current;
 }
 
+const MAX_SAFE_REGEX_LENGTH = 256;
+const safeRegexCache = new Map<string, RegExp | null>();
+
+/**
+ * Stack-based static check that rejects regex constructs prone to catastrophic backtracking (ReDoS):
+ * backreferences, lookbehinds, nested or quantified lookaheads, and quantified groups containing
+ * inner quantifiers or alternations.
+ */
+export function isSafeRegexPattern(pattern: string): boolean {
+  if (!pattern || pattern.length > MAX_SAFE_REGEX_LENGTH) return false;
+  if (/\\[1-9]|\\k<|\(\?<[=!]/.test(pattern)) return false;
+
+  const groupStack: Array<{ hasQuantifier: boolean; hasAlternation: boolean; isLookahead: boolean }> = [];
+  let inCharClass = false;
+  let consecutiveQuantifier = false;
+
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === '\\') {
+      i++; // skip escaped char
+      consecutiveQuantifier = false;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      consecutiveQuantifier = false;
+      continue;
+    }
+    if (ch === '(') {
+      const isLookahead = pattern[i + 1] === '?' && (pattern[i + 2] === '=' || pattern[i + 2] === '!');
+      // Reject nested lookaheads inside another lookahead
+      if (isLookahead && groupStack.some(g => g.isLookahead)) return false;
+      groupStack.push({ hasQuantifier: false, hasAlternation: false, isLookahead });
+      consecutiveQuantifier = false;
+      continue;
+    }
+    if (ch === '|') {
+      const top = groupStack[groupStack.length - 1];
+      if (top) top.hasAlternation = true;
+      consecutiveQuantifier = false;
+      continue;
+    }
+    if (ch === ')') {
+      const popped = groupStack.pop();
+      const next = pattern[i + 1];
+      const quantified = next === '+' || next === '*' || next === '{';
+      if (popped && quantified && (popped.isLookahead || popped.hasQuantifier || popped.hasAlternation)) {
+        return false;
+      }
+      if (popped) {
+        const parent = groupStack[groupStack.length - 1];
+        if (parent) {
+          if (popped.hasQuantifier || quantified) parent.hasQuantifier = true;
+          if (popped.hasAlternation) parent.hasAlternation = true;
+          if (popped.isLookahead) parent.hasQuantifier = true;
+        }
+      }
+      consecutiveQuantifier = false;
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '{') {
+      // Reject direct nested quantifiers like a++ or a*+ (allow lazy ? modifier)
+      if (consecutiveQuantifier) return false;
+      if (ch === '{') {
+        const closeIdx = pattern.indexOf('}', i + 1);
+        if (closeIdx === -1) return false;
+        const body = pattern.slice(i + 1, closeIdx);
+        if (!/^\d+(?:,\d*)?$/.test(body)) return false;
+        i = closeIdx;
+      }
+      const top = groupStack[groupStack.length - 1];
+      if (top) top.hasQuantifier = true;
+      consecutiveQuantifier = true;
+      continue;
+    }
+    if (ch === '?') {
+      consecutiveQuantifier = false;
+      continue;
+    }
+    consecutiveQuantifier = false;
+  }
+
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function compileSafeRegex(pattern: string): RegExp | null {
+  if (safeRegexCache.has(pattern)) return safeRegexCache.get(pattern)!;
+  let compiled: RegExp | null = null;
+  if (isSafeRegexPattern(pattern)) {
+    try {
+      compiled = new RegExp(pattern);
+    } catch {
+      compiled = null;
+    }
+  }
+  if (safeRegexCache.size >= 256) safeRegexCache.clear();
+  safeRegexCache.set(pattern, compiled);
+  return compiled;
+}
+
 export function evaluateDeclarativeCondition(condition: DeclarativeCondition, request: AuthorizationRequest): boolean {
   const root: Record<string, unknown> = {
     input: request.proposedInput,
@@ -433,17 +788,14 @@ export function evaluateDeclarativeCondition(condition: DeclarativeCondition, re
   const actual = getByPath(root, condition.field);
   switch (condition.op) {
     case 'eq': return actual === condition.value;
-    case 'neq': return actual !== condition.value;
+    case 'neq': return actual !== undefined && actual !== condition.value;
     case 'prefix': return typeof actual === 'string' && typeof condition.value === 'string' && actual.startsWith(condition.value);
     case 'in': return Array.isArray(condition.value) && condition.value.includes(actual);
-    case 'not_in': return Array.isArray(condition.value) && !condition.value.includes(actual);
+    case 'not_in': return actual !== undefined && Array.isArray(condition.value) && !condition.value.includes(actual);
     case 'regex': {
       if (typeof actual !== 'string' || typeof condition.value !== 'string') return false;
-      try {
-        return new RegExp(condition.value).test(actual);
-      } catch {
-        return false;
-      }
+      const re = compileSafeRegex(condition.value);
+      return re ? re.test(actual) : false;
     }
     case 'lte': return typeof actual === 'number' && Number.isFinite(actual) && typeof condition.value === 'number' && Number.isFinite(condition.value) && actual <= condition.value;
     case 'gte': return typeof actual === 'number' && Number.isFinite(actual) && typeof condition.value === 'number' && Number.isFinite(condition.value) && actual >= condition.value;
@@ -452,10 +804,15 @@ export function evaluateDeclarativeCondition(condition: DeclarativeCondition, re
       if (typeof actual === 'string' && typeof condition.value === 'string') return actual.includes(condition.value);
       return false;
     case 'absent':
-      if (Array.isArray(actual) && condition.value !== undefined) return !actual.includes(condition.value);
+      if (condition.value !== undefined) {
+        if (actual === undefined || actual === null) return true;
+        return Array.isArray(actual) ? !actual.includes(condition.value) : false;
+      }
       return actual === undefined || actual === null;
     case 'present':
-      if (Array.isArray(actual) && condition.value !== undefined) return actual.includes(condition.value);
+      if (condition.value !== undefined) {
+        return Array.isArray(actual) && actual.includes(condition.value);
+      }
       return actual !== undefined && actual !== null;
     default: return false;
   }
@@ -497,11 +854,9 @@ function validateSchema(value: unknown, schema: JsonSchema, path = '$', depth = 
     if (typeof schema.minLength === 'number' && value.length < schema.minLength) errors.push(`${path}: minLength ${schema.minLength}`);
     if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) errors.push(`${path}: maxLength ${schema.maxLength}`);
     if (typeof schema.pattern === 'string') {
-      try {
-        if (!new RegExp(schema.pattern).test(value)) errors.push(`${path}: pattern mismatch`);
-      } catch {
-        errors.push(`${path}: invalid pattern`);
-      }
+      const re = compileSafeRegex(schema.pattern);
+      if (!re) errors.push(`${path}: invalid pattern`);
+      else if (!re.test(value)) errors.push(`${path}: pattern mismatch`);
     }
   }
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -675,31 +1030,101 @@ function addBounded<T>(set: Set<T>, value: T, maxSize: number): void {
 }
 
 export class PolicyStore {
-  private readonly rules: Policy[] = []; private revision = 0;
+  private rules: Policy[] = [];
+  private revision = 0;
+  private maxCustomPriority?: number;
   private readonly changeListeners = new Set<() => void>();
+  private readonly mutationListeners = new Set<(event: { type: 'upsert' | 'remove'; policy?: Policy; policyId: string }) => void>();
+
   private notify(): void { for (const listener of this.changeListeners) listener(); }
+  private notifyMutation(event: { type: 'upsert' | 'remove'; policy?: Policy; policyId: string }): void {
+    for (const listener of this.mutationListeners) listener(event);
+  }
+  private sortRules(): void {
+    this.rules.sort((a, b) => b.priority - a.priority);
+  }
+  private normalizePolicy(policy: Policy): Policy {
+    if (
+      this.maxCustomPriority !== undefined
+      && !policy.system
+      && policy.effect !== 'escalate'
+      && policy.priority > this.maxCustomPriority
+    ) {
+      throw new Error(`GB_POLICY_PRIORITY_RESERVED:Priority ${policy.priority} exceeds maxCustomPolicyPriority ${this.maxCustomPriority}`);
+    }
+    return policy;
+  }
+
   onChange(listener: () => void): () => void {
     this.changeListeners.add(listener);
     return () => { this.changeListeners.delete(listener); };
   }
-  allow(input: PolicyInput): void { this.rules.push({ ...input, effect: 'allow' }); this.revision++; this.notify(); }
-  deny(input: PolicyInput): void { this.rules.push({ ...input, effect: 'deny' }); this.revision++; this.notify(); }
-  remove(id: string): boolean {
-    const idx = this.rules.findIndex(rule => rule.id === id);
-    if (idx === -1) return false;
-    this.rules.splice(idx, 1);
+  onMutation(listener: (event: { type: 'upsert' | 'remove'; policy?: Policy; policyId: string }) => void): () => void {
+    this.mutationListeners.add(listener);
+    return () => { this.mutationListeners.delete(listener); };
+  }
+  setMaxCustomPriority(maxPriority: number | undefined): void {
+    this.maxCustomPriority = maxPriority;
+  }
+  setRevision(revision: number): void {
+    if (Number.isInteger(revision) && revision >= 0) {
+      this.revision = Math.max(this.revision, revision);
+    }
+  }
+  bumpRevision(): void {
     this.revision++;
+    this.notify();
+  }
+  allow(input: PolicyInput): void { this.replace({ ...input, effect: 'allow' }); }
+  deny(input: PolicyInput): void { this.replace({ ...input, effect: 'deny' }); }
+  /**
+   * Register an obligation-only guardrail policy (`effect: 'escalate'`).
+   * Escalate policies NEVER grant access on their own; they merge obligations
+   * (such as `human_review`) onto already-allowed decisions at `priority <= guardrail.priority`.
+   */
+  guardrail(input: Omit<PolicyInput, 'priority'> & { priority?: number }): void {
+    const priority = input.priority ?? 50;
+    this.replace({ ...input, priority, effect: 'escalate', system: input.system ?? priority >= 50 });
+  }
+  remove(id: string): boolean {
+    const before = this.rules.length;
+    this.rules = this.rules.filter(rule => rule.id !== id);
+    if (this.rules.length === before) return false;
+    this.revision++;
+    this.notifyMutation({ type: 'remove', policyId: id });
     this.notify();
     return true;
   }
   replace(policy: Policy): void {
-    const idx = this.rules.findIndex(rule => rule.id === policy.id);
-    if (idx === -1) this.rules.push(policy);
-    else this.rules[idx] = policy;
+    const normalized = this.normalizePolicy(policy);
+    const idx = this.rules.findIndex(rule => rule.id === normalized.id);
+    if (idx === -1) this.rules.push(normalized);
+    else this.rules[idx] = normalized;
+    this.sortRules();
     this.revision++;
+    this.notifyMutation({ type: 'upsert', policy: normalized, policyId: normalized.id });
     this.notify();
   }
-  list(): Policy[] { return [...this.rules]; }
+  /** Bulk-load policies with a single sort, revision sync, and change notification. */
+  loadSnapshot(policies: readonly Policy[], options: { replaceExisting?: boolean; minRevision?: number } = {}): void {
+    if (options.replaceExisting) {
+      this.rules = [];
+    }
+    const byId = new Map<string, Policy>(this.rules.map(r => [r.id, r]));
+    for (const pol of policies) {
+      const normalized = this.normalizePolicy(pol);
+      byId.set(normalized.id, normalized);
+    }
+    this.rules = [...byId.values()];
+    this.sortRules();
+    if (typeof options.minRevision === 'number' && Number.isInteger(options.minRevision) && options.minRevision > this.revision) {
+      this.revision = options.minRevision;
+    } else if (policies.length > 0) {
+      this.revision++;
+    }
+    this.notify();
+  }
+  list(): Policy[] { return this.rules.map(r => ({ ...r })); }
   version(): string { return `policy-${this.revision}`; }
   matching(request: AuthorizationRequest, clockNow?: Date): Policy[] {
     const contextNow = request.context.now instanceof Date && Number.isFinite(request.context.now.getTime())
@@ -707,33 +1132,99 @@ export class PolicyStore {
       : undefined;
     const now = clockNow ?? contextNow ?? new Date();
     const nowMs = now.getTime();
-    return this.rules.filter(rule => {
+    // Ensure function conditions like timeBetween() observe the authoritative clock when clockNow is provided
+    const evalRequest = clockNow && request.context.now !== clockNow
+      ? { ...request, context: { ...request.context, now: clockNow } }
+      : request;
+    const matched: Policy[] = [];
+    for (const rule of this.rules) {
       const ops = Array.isArray(rule.operation) ? rule.operation : [rule.operation];
-      if (!ops.includes(request.operation)) return false;
-      if (!matchesResourcePattern(rule.resource.id, request.resource.id)) return false;
-      if (!matchesPrincipal(rule.principal, request.subject)) return false;
-      if (!matchesScope(rule.scope, request.scope)) return false;
+      if (!ops.includes(request.operation)) continue;
+      if (!matchesResourcePattern(rule.resource.id, request.resource.id)) continue;
+      if (!matchesPrincipal(rule.principal, request.subject)) continue;
+      if (!matchesScope(rule.scope, request.scope)) continue;
       if (rule.expiresAt) {
         const expMs = parseTimestampMs(rule.expiresAt);
-        if (!Number.isFinite(expMs) || expMs <= nowMs) return false;
+        if (!Number.isFinite(expMs) || expMs <= nowMs) continue;
       }
       if (rule.validDuring) {
         if (rule.validDuring.startsAt) {
           const startMs = parseTimestampMs(rule.validDuring.startsAt);
-          if (!Number.isFinite(startMs) || startMs > nowMs) return false;
+          if (!Number.isFinite(startMs) || startMs > nowMs) continue;
         }
         if (rule.validDuring.endsAt) {
           const endMs = parseTimestampMs(rule.validDuring.endsAt);
-          if (!Number.isFinite(endMs) || endMs <= nowMs) return false;
+          if (!Number.isFinite(endMs) || endMs <= nowMs) continue;
         }
       }
-      return !rule.conditions || rule.conditions.every(condition => evaluateCondition(condition, request));
-    }).sort((a, b) => b.priority - a.priority);
+      if (rule.conditions && !rule.conditions.every(condition => evaluateCondition(condition, evalRequest))) continue;
+      matched.push(rule);
+    }
+    return matched;
   }
 }
 
 const defaultApproverPolicy: ApproverPolicy = ({ subject, approver }) =>
   approver.authenticated && ((approver.id === subject.id && approver.type === 'user') || (subject.type === 'agent' && approver.type === 'user'));
+
+const MAX_ACTION_TOKENS = 4096;
+
+function cloneSubject(s: Subject): Subject {
+  return {
+    id: s.id,
+    type: s.type,
+    authenticated: s.authenticated,
+    attributes: { ...s.attributes },
+  };
+}
+
+function cloneDelegation(grant: DelegationGrant): DelegationGrant {
+  return {
+    id: grant.id,
+    from: cloneSubject(grant.from),
+    to: cloneSubject(grant.to),
+    capability: grant.capability,
+    operations: [...grant.operations],
+    scope: grant.scope ? structuredClone(grant.scope) : undefined,
+    purpose: grant.purpose,
+    expiresAt: grant.expiresAt,
+    parentGrantId: grant.parentGrantId,
+    maxDepth: grant.maxDepth,
+    obligations: grant.obligations ? structuredClone(grant.obligations) : undefined,
+  };
+}
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(canonicalize(value));
+}
+
+function delegationStructurallyMatches(stored: DelegationGrant, candidate: DelegationGrant): boolean {
+  if (stored === candidate) return true;
+  if (
+    stored.id !== candidate.id
+    || stored.from.id !== candidate.from.id
+    || stored.from.type !== candidate.from.type
+    || stored.from.authenticated !== candidate.from.authenticated
+    || stored.to.id !== candidate.to.id
+    || stored.to.type !== candidate.to.type
+    || stored.capability !== candidate.capability
+    || stored.expiresAt !== candidate.expiresAt
+    || (stored.parentGrantId ?? undefined) !== (candidate.parentGrantId ?? undefined)
+    || (stored.maxDepth ?? 0) !== (candidate.maxDepth ?? 0)
+    || (stored.purpose ?? undefined) !== (candidate.purpose ?? undefined)
+  ) {
+    return false;
+  }
+  if (!Array.isArray(candidate.operations) || stored.operations.length !== candidate.operations.length) return false;
+  const storedOps = [...stored.operations].sort();
+  const candOps = [...candidate.operations].sort();
+  for (let i = 0; i < storedOps.length; i++) {
+    if (storedOps[i] !== candOps[i]) return false;
+  }
+  if (canonicalJson(stored.scope ?? null) !== canonicalJson(candidate.scope ?? null)) return false;
+  if (canonicalJson(stored.obligations ?? null) !== canonicalJson(candidate.obligations ?? null)) return false;
+  return true;
+}
 
 export class Grantbound {
   readonly policy = new PolicyStore(); readonly receipts: ReceiptSink;
@@ -742,12 +1233,17 @@ export class Grantbound {
   private readonly writeDeniedReceipts: WriteDeniedReceipts;
   private readonly summarizeResult: (context: ResultSummaryContext) => unknown | undefined;
   private readonly persistence?: GrantboundPersistence;
+  private readonly persistentReceiptSink?: PersistentReceiptSink;
   private readonly approverPolicy: ApproverPolicy;
   private readonly strictDelegation: boolean;
+  private readonly denyOverrides: boolean;
+  private readonly signReceipt?: (receipt: Receipt) => string | Promise<string>;
   private readonly resources = new Map<string, Resource>(); private readonly capabilities = new Map<string, Capability>();
   private readonly delegations = new Map<string, DelegationGrant>();
   private readonly prepared = new Map<string, PreparedEntry>();
+  private readonly preparedByHash = new Map<string, string>();
   private readonly consumedPreparedIds = new Set<string>();
+  private readonly consumedPreparedHashes = new Set<string>();
   private readonly subscriptions = new Map<string, Set<ActiveSubscription>>();
   private readonly viewListeners = new Set<(event: ViewInvalidationEvent) => void>();
   private readonly actionTokens = new Map<string, { capability: string; subjectId: string; policyVersion: string; audience: string; expiresAt: number }>();
@@ -756,6 +1252,23 @@ export class Grantbound {
   private readonly rateLimitWindows = new Map<string, number[]>();
   private readonly budgetSpent = new Map<string, number>();
   private readonly reversedReceipts = new Set<string>();
+  private readonly pendingPersistence = new Set<Promise<unknown>>();
+
+  private trackPersistence(promise: Promise<unknown>, label: string): void {
+    const tracked = promise.catch(error => {
+      console.error(`Grantbound persistence ${label} failed`, error);
+    }).finally(() => {
+      this.pendingPersistence.delete(tracked);
+    });
+    this.pendingPersistence.add(tracked);
+  }
+
+  /** Wait for all background persistence writes (saveResource, savePolicy, deletePolicy) to settle. */
+  async flushPersistence(): Promise<void> {
+    while (this.pendingPersistence.size > 0) {
+      await Promise.all([...this.pendingPersistence]);
+    }
+  }
 
   constructor(options: ReceiptSink | GrantboundOptions = {}) {
     if ('append' in options) {
@@ -767,16 +1280,49 @@ export class Grantbound {
       this.summarizeResult = defaultSummarizeResult;
       this.approverPolicy = defaultApproverPolicy;
       this.strictDelegation = true;
+      this.denyOverrides = true;
     } else {
-      this.receipts = options.receipts ?? new MemoryReceiptSink();
+      this.persistence = options.persistence;
+      if (options.receipts) {
+        this.receipts = options.receipts;
+      } else if (options.persistence) {
+        this.persistentReceiptSink = new PersistentReceiptSink(options.persistence, {
+          hashChain: options.hashChainReceipts ?? true,
+        });
+        this.receipts = this.persistentReceiptSink;
+      } else {
+        this.receipts = new MemoryReceiptSink({ hashChain: options.hashChainReceipts ?? true });
+      }
       this.clock = options.clock ?? (() => new Date());
       this.nonce = options.nonce ?? randomUUID;
+      if (options.confirmationKey !== undefined && options.confirmationKey.length === 0) {
+        throw new Error('GB_INVALID_CONFIG:EMPTY_CONFIRMATION_KEY');
+      }
+      if (options.persistence && !options.confirmationKey) {
+        console.warn('Grantbound: persistence is configured without an explicit confirmationKey; using an ephemeral per-process key. Set confirmationKey for cross-restart confirmation verification.');
+      }
       this.confirmationKey = options.confirmationKey ?? randomBytes(32).toString('hex');
       this.writeDeniedReceipts = options.writeDeniedReceipts ?? true;
       this.summarizeResult = options.summarizeResult ?? defaultSummarizeResult;
-      this.persistence = options.persistence;
       this.approverPolicy = options.approverPolicy ?? defaultApproverPolicy;
       this.strictDelegation = options.strictDelegation ?? true;
+      this.denyOverrides = options.denyOverrides ?? true;
+      this.signReceipt = options.signReceipt;
+      if (options.maxCustomPolicyPriority !== undefined) {
+        this.policy.setMaxCustomPriority(options.maxCustomPolicyPriority);
+      }
+      if ((options.persistPolicies ?? true) && options.persistence) {
+        const persist = options.persistence;
+        this.policy.onMutation(ev => {
+          if (ev.type === 'upsert' && ev.policy && persist.savePolicy) {
+            if (!(ev.policy.conditions ?? []).some(c => typeof c === 'function')) {
+              this.trackPersistence(persist.savePolicy(ev.policy), 'savePolicy');
+            }
+          } else if (ev.type === 'remove' && persist.deletePolicy) {
+            this.trackPersistence(persist.deletePolicy(ev.policyId), 'deletePolicy');
+          }
+        });
+      }
     }
     this.policy.onChange(() => {
       this.emitViewInvalidation({ type: 'policy_changed', policyVersion: this.policy.version(), at: this.clock().toISOString() });
@@ -831,7 +1377,19 @@ export class Grantbound {
     if (this.prepared.size < MAX_PREPARED_ENTRIES) return;
     const nowMs = this.clock().getTime();
     for (const [id, entry] of this.prepared) {
-      if (entry.expiresAt <= nowMs) this.prepared.delete(id);
+      if (entry.expiresAt <= nowMs) {
+        this.prepared.delete(id);
+        if (this.preparedByHash.get(entry.inputHash) === id) this.preparedByHash.delete(entry.inputHash);
+      }
+    }
+  }
+
+  private pruneExpiredDelegations(): void {
+    if (this.delegations.size <= 256) return;
+    const nowMs = this.clock().getTime();
+    for (const [id, grant] of this.delegations) {
+      const expMs = parseTimestampMs(grant.expiresAt);
+      if (!Number.isFinite(expMs) || expMs <= nowMs) this.delegations.delete(id);
     }
   }
 
@@ -841,22 +1399,35 @@ export class Grantbound {
     return () => { this.viewListeners.delete(callback); };
   }
 
-  /** Hydrate persisted resources, policies, and active delegations from GrantboundPersistence into memory. */
+  /** Verify cryptographic hash-chain integrity of recorded receipts. */
+  verifyReceiptChain(): ReceiptChainVerification {
+    if (this.receipts.verifyChain) return this.receipts.verifyChain();
+    return verifyReceiptChain(this.receipts.all());
+  }
+
+  /** Hydrate persisted resources, policies, policy revision, receipts, and active delegations from GrantboundPersistence into memory. */
   async hydrate(): Promise<void> {
     if (!this.persistence) return;
-    const [resources, policies, delegations] = await Promise.all([
+    const [resources, policies, delegations, persistedVersion] = await Promise.all([
       this.persistence.resources(),
       this.persistence.policies(),
       this.persistence.delegations(),
+      this.persistence.policyVersion().catch(() => undefined),
     ]);
     for (const res of resources) {
       if (!this.resources.has(res.id)) this.resources.set(res.id, res);
     }
-    for (const pol of policies) {
-      this.policy.replace(pol);
+    let minRevision: number | undefined;
+    if (persistedVersion) {
+      const match = persistedVersion.match(/(\d+)$/);
+      if (match) minRevision = Number(match[1]);
     }
+    this.policy.loadSnapshot(policies, { minRevision });
     for (const grant of delegations) {
-      this.delegations.set(grant.id, grant);
+      this.delegations.set(grant.id, cloneDelegation(grant));
+    }
+    if (this.persistentReceiptSink) {
+      await this.persistentReceiptSink.hydrate();
     }
   }
 
@@ -865,39 +1436,122 @@ export class Grantbound {
     this.resources.set(registered.id, registered);
     if (registered.type === 'capability' && 'handler' in registered) this.capabilities.set(registered.id, registered);
     if (this.persistence?.saveResource) {
-      void this.persistence.saveResource(registered).catch(error => {
-        console.error('Grantbound persistence saveResource failed', error);
-      });
+      this.trackPersistence(this.persistence.saveResource(registered), 'saveResource');
     }
     this.emitViewInvalidation({ type: 'resource_changed', policyVersion: this.policy.version(), resourceId: registered.id, at: this.clock().toISOString() });
+  }
+
+  /** Remove a previously registered resource or capability and notify active views/subscriptions. */
+  unregister(resourceId: string): boolean {
+    const existed = this.resources.delete(resourceId);
+    this.capabilities.delete(resourceId);
+    if (existed) {
+      this.emitViewInvalidation({ type: 'resource_changed', policyVersion: this.policy.version(), resourceId, at: this.clock().toISOString() });
+    }
+    return existed;
   }
 
   getResource(id: string): Resource | undefined { return this.resources.get(id); }
   listResources(): Resource[] { return [...this.resources.values()]; }
   listCapabilities(): Capability[] { return [...this.capabilities.values()]; }
   listDelegations(subjectId?: string): DelegationGrant[] {
-    return [...this.delegations.values()].filter(g => this.isDelegationChainValid(g) && (!subjectId || g.to.id === subjectId));
+    this.pruneExpiredDelegations();
+    return [...this.delegations.values()]
+      .filter(g => this.isDelegationChainValid(g) && (!subjectId || g.to.id === subjectId))
+      .map(cloneDelegation);
   }
 
   /** Scrub stored receipts and cached idempotent results that reference a resource id. */
   scrubForResource(resourceId: string): Receipt[] {
     for (const [key, entry] of this.idempotency) {
-      if (receiptReferencesResource(entry.receipt, resourceId)) this.idempotency.set(key, { receipt: stripReceiptContent(entry.receipt) });
+      if (receiptReferencesResource(entry.receipt, resourceId)) {
+        this.idempotency.set(key, { inputHash: entry.inputHash, receipt: stripReceiptContent(entry.receipt) });
+      }
+    }
+    if (this.persistence && !this.persistentReceiptSink) {
+      void this.persistence.scrubReceiptsForResource(resourceId).catch(error => {
+        console.error('Grantbound persistence scrubReceiptsForResource failed', error);
+      });
     }
     if ('scrubForResource' in this.receipts && typeof this.receipts.scrubForResource === 'function') {
       return this.receipts.scrubForResource(resourceId);
     }
     return scrubReceiptsForResource(this.receipts.all(), resourceId);
   }
-  confirmationHash(capabilityId: string, input: unknown, operation?: Operation): string {
+
+  confirmationHash(
+    capabilityId: string,
+    input: unknown,
+    operation?: Operation,
+    binding?: { subjectId?: string; scope?: Scope; purpose?: string },
+  ): string {
     const capability = this.capabilities.get(capabilityId);
     return canonicalConfirmationHash({
       capability: capabilityId,
       operation: operation ?? capability?.operation ?? 'execute',
       input,
       policyVersion: this.policy.version(),
+      ...(binding?.subjectId !== undefined ? { subjectId: binding.subjectId } : {}),
+      ...(binding?.scope !== undefined ? { scope: binding.scope } : {}),
+      ...(binding?.purpose !== undefined ? { purpose: binding.purpose } : {}),
     }, this.confirmationKey);
   }
+
+  /** Helper checking whether a capability + decision requires explicit or human-review confirmation. */
+  requiresConfirmation(capability: Capability, decision: Decision): boolean {
+    return (
+      capability.confirmation !== 'none'
+      || decision.obligations.some(
+        obligation =>
+          obligation.type === 'preview_changes'
+          || obligation.type === 'human_review'
+          || obligation.type === 'require_confirmation',
+      )
+    );
+  }
+
+  /** Issue a tamper-evident HMAC-signed approval token bound to an inputHash, subject, approver, and policyVersion. */
+  issueApprovalToken(params: { inputHash: string; subjectId: string; approverId: string; expiresInMs?: number }): string {
+    const payload = {
+      v: 1,
+      inputHash: params.inputHash,
+      subjectId: params.subjectId,
+      approverId: params.approverId,
+      policyVersion: this.policy.version(),
+      expiresAt: this.clock().getTime() + (params.expiresInMs ?? DEFAULT_PREPARED_TTL_MS),
+    };
+    const encoded = Buffer.from(canonicalJson(payload), 'utf8').toString('base64url');
+    const sig = createHmac('sha256', this.confirmationKey).update(encoded).digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  /** Verify an HMAC-signed approval token issued by issueApprovalToken(). */
+  verifyApprovalToken(token: string, expected: { inputHash: string; subjectId: string; approverId?: string }): { valid: boolean; approverId?: string; reason?: string } {
+    const parts = token.split('.');
+    if (parts.length !== 2) return { valid: false, reason: 'MALFORMED_TOKEN' };
+    const encoded = parts[0];
+    const sig = parts[1];
+    if (!encoded || !sig) return { valid: false, reason: 'MALFORMED_TOKEN' };
+    const expectedSig = createHmac('sha256', this.confirmationKey).update(encoded).digest('base64url');
+    if (!hashesMatch(sig, expectedSig)) return { valid: false, reason: 'INVALID_SIGNATURE' };
+    try {
+      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+        v?: number; inputHash?: string; subjectId?: string; approverId?: string; policyVersion?: string; expiresAt?: number;
+      };
+      if (payload.v !== 1 || typeof payload.inputHash !== 'string' || typeof payload.subjectId !== 'string' || typeof payload.approverId !== 'string' || typeof payload.expiresAt !== 'number') {
+        return { valid: false, reason: 'MALFORMED_PAYLOAD' };
+      }
+      if (payload.expiresAt <= this.clock().getTime()) return { valid: false, reason: 'TOKEN_EXPIRED' };
+      if (payload.policyVersion !== this.policy.version()) return { valid: false, reason: 'POLICY_VERSION_MISMATCH' };
+      if (!hashesMatch(payload.inputHash, expected.inputHash)) return { valid: false, reason: 'INPUT_HASH_MISMATCH' };
+      if (payload.subjectId !== expected.subjectId) return { valid: false, reason: 'SUBJECT_MISMATCH' };
+      if (expected.approverId && payload.approverId !== expected.approverId) return { valid: false, reason: 'APPROVER_MISMATCH' };
+      return { valid: true, approverId: payload.approverId };
+    } catch {
+      return { valid: false, reason: 'MALFORMED_PAYLOAD' };
+    }
+  }
+
   registerAdapter(adapter: ResourceAdapter | ExecutionAdapter): void {
     const id = 'resourceId' in adapter ? adapter.resourceId : adapter.capabilityId;
     const resource = this.resources.get(id); if (!resource) throw new Error('GB_RESOURCE_NOT_FOUND');
@@ -905,7 +1559,13 @@ export class Grantbound {
     else if ('invoke' in adapter && resource.type === 'capability' && 'handler' in resource) resource.handler = adapter.invoke.bind(adapter);
   }
 
-  private authorizeSync(request: AuthorizationRequest): Decision {
+  /**
+   * Synchronously evaluate policies for an AuthorizationRequest.
+   * - By default (`denyOverrides: true`), any matching `deny` overrides `allow` at any priority.
+   * - `escalate` guardrail rules never grant access and never override `deny`; when access is
+   *   allowed, all matching `escalate` rules append their obligations (e.g. `human_review`).
+   */
+  authorizeSync(request: AuthorizationRequest): Decision {
     const requestId = request.requestId ?? this.nonce();
     if (!isKnownOperation(request.operation)) return { requestId, effect: 'deny', reasonCode: 'UNKNOWN_OPERATION', matchedPolicies: [], obligations: [], policyVersion: this.policy.version() };
     const resourceObj = this.resources.get(request.resource.id);
@@ -918,14 +1578,64 @@ export class Grantbound {
     const matched = request.subject.authenticated
       ? rawMatched
       : rawMatched.filter(rule => {
-          if (rule.effect === 'deny') return true;
+          if (rule.effect === 'deny' || rule.effect === 'escalate') return true;
           return 'any' in rule.principal && rule.principal.any === true && resourceObj?.sensitivity === 'public';
         });
-    const priority = matched[0]?.priority;
-    const effective = priority === undefined ? [] : matched.filter(rule => rule.priority === priority);
-    const denied = effective.some(rule => rule.effect === 'deny'); const allowed = effective.some(rule => rule.effect === 'allow');
+
+    const decisionRules = matched.filter(rule => rule.effect === 'allow' || rule.effect === 'deny');
+    const escalateRules = matched.filter(rule => rule.effect === 'escalate');
+
+    if (this.denyOverrides) {
+      const denyRules = decisionRules.filter(rule => rule.effect === 'deny');
+      if (denyRules.length > 0) {
+        return {
+          requestId,
+          effect: 'deny',
+          reasonCode: 'EXPLICIT_DENY',
+          matchedPolicies: denyRules.map(rule => rule.id),
+          obligations: obligationsOf(denyRules),
+          policyVersion: this.policy.version(),
+          expiresAt: denyRules.find(rule => rule.expiresAt)?.expiresAt,
+        };
+      }
+    }
+
+    const priority = decisionRules[0]?.priority;
+    const effective = priority === undefined ? [] : decisionRules.filter(rule => rule.priority === priority);
+    const denied = effective.some(rule => rule.effect === 'deny');
+    const allowed = effective.some(rule => rule.effect === 'allow');
     const reasonCode = denied ? 'EXPLICIT_DENY' : allowed ? 'ALLOWED' : request.subject.authenticated ? 'NO_MATCHING_ALLOW' : 'NO_ACCOUNT';
-    return { requestId, effect: denied ? 'deny' : allowed ? 'allow' : 'deny', reasonCode, matchedPolicies: effective.map(rule => rule.id), obligations: obligationsOf(effective), policyVersion: this.policy.version(), expiresAt: effective.find(rule => rule.expiresAt)?.expiresAt };
+    if (denied || !allowed) {
+      return {
+        requestId,
+        effect: 'deny',
+        reasonCode,
+        matchedPolicies: effective.map(rule => rule.id),
+        obligations: obligationsOf(effective),
+        policyVersion: this.policy.version(),
+        expiresAt: effective.find(rule => rule.expiresAt)?.expiresAt,
+      };
+    }
+
+    const combined = escalateRules.length > 0 ? [...effective, ...escalateRules] : effective;
+    return {
+      requestId,
+      effect: 'allow',
+      reasonCode: 'ALLOWED',
+      matchedPolicies: combined.map(rule => rule.id),
+      obligations: obligationsOf(combined),
+      policyVersion: this.policy.version(),
+      expiresAt: effective.find(rule => rule.expiresAt)?.expiresAt,
+    };
+  }
+
+  /** Evaluate multiple authorization requests synchronously in a single batch. */
+  authorizeBatch(requests: AuthorizationRequest[]): Decision[] {
+    return requests.map(req => this.authorizeSync(req));
+  }
+
+  private escalateRulesFor(request: AuthorizationRequest): Policy[] {
+    return this.policy.matching(request, this.clock()).filter(rule => rule.effect === 'escalate');
   }
 
   /** Synchronous discoverability check used by CapabilityRegistry.listDiscoverable. */
@@ -944,15 +1654,30 @@ export class Grantbound {
     return this.authorizeSync(request);
   }
 
-  /** Dry-run authorization explanation without writing any receipts. */
+  /** Dry-run authorization explanation without writing any receipts (includes active delegations). */
   async simulate(request: AuthorizationRequest): Promise<{ decision: Decision; matchedPolicies: Policy[]; matchingDelegations: DelegationGrant[] }> {
-    const decision = await this.authorize(request);
+    let decision = await this.authorize(request);
     const matchedPolicies = this.policy.matching(request, this.clock());
-    const matchingDelegations = this.activeDelegationsFor(request.subject.id, request.resource.id, request.operation, request.purpose ?? request.context.purpose, request.scope);
-    return { decision, matchedPolicies, matchingDelegations };
+    const matchingDelegations = this.activeDelegationsFor(
+      request.subject.id,
+      request.resource.id,
+      request.operation,
+      request.purpose ?? request.context.purpose,
+      request.scope,
+    );
+    if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW' && request.subject.authenticated) {
+      for (const grant of matchingDelegations) {
+        const delegated = this.resolveDelegatedDecisionSync(grant, request, decision);
+        if (delegated) {
+          decision = delegated;
+          break;
+        }
+      }
+    }
+    return { decision, matchedPolicies, matchingDelegations: matchingDelegations.map(cloneDelegation) };
   }
 
-  /** Verify a grant and every ancestor in its parentGrantId chain are active (present & unexpired, acyclic). */
+  /** Verify a grant and every ancestor in its parentGrantId chain are active (present, structurally matching, unexpired, acyclic). */
   private isDelegationChainValid(grant: DelegationGrant): boolean {
     const nowMs = this.clock().getTime();
     const seen = new Set<string>();
@@ -961,56 +1686,92 @@ export class Grantbound {
       if (seen.has(current.id)) return false;
       seen.add(current.id);
       const stored = this.delegations.get(current.id);
-      if (!stored || stored !== current) return false;
-      const expMs = parseTimestampMs(current.expiresAt);
+      if (!stored || !delegationStructurallyMatches(stored, current)) return false;
+      const expMs = parseTimestampMs(stored.expiresAt);
       if (!Number.isFinite(expMs) || expMs <= nowMs) return false;
-      if (!current.parentGrantId) break;
-      const parent = this.delegations.get(current.parentGrantId);
-      if (!parent || parent.to.id !== current.from.id) return false;
+      if (!stored.parentGrantId) break;
+      const parent = this.delegations.get(stored.parentGrantId);
+      if (!parent || parent.to.id !== stored.from.id) return false;
       current = parent;
     }
     return true;
   }
 
-  private rootDelegatorFor(grant: DelegationGrant): Subject | undefined {
+  private resolveDelegationChain(grant: DelegationGrant): DelegationGrant[] | undefined {
+    const storedLeaf = this.delegations.get(grant.id);
+    if (!storedLeaf || !delegationStructurallyMatches(storedLeaf, grant)) return undefined;
+    const chain: DelegationGrant[] = [];
     const seen = new Set<string>();
-    let current: DelegationGrant | undefined = grant;
+    let current: DelegationGrant | undefined = storedLeaf;
     while (current) {
       if (seen.has(current.id)) return undefined;
       seen.add(current.id);
-      if (!current.parentGrantId) return current.from;
+      chain.unshift(current);
+      if (!current.parentGrantId) break;
       const parent = this.delegations.get(current.parentGrantId);
       if (!parent || parent.to.id !== current.from.id) return undefined;
       current = parent;
     }
-    return undefined;
+    return chain;
   }
 
   private resolveDelegatedDecisionSync(grant: DelegationGrant, request: AuthorizationRequest, baseDecision: Decision): Decision | undefined {
     if (!request.subject.authenticated) return undefined;
-    const rootFrom = this.rootDelegatorFor(grant);
+    const chain = this.resolveDelegationChain(grant);
+    if (!chain || chain.length === 0) return undefined;
+    const rootGrant = chain[0];
+    const rootFrom = rootGrant?.from;
     if (!rootFrom || !rootFrom.authenticated) return undefined;
+
     const rootDecision = this.authorizeSync({ ...request, subject: rootFrom });
+    const collectedObligations: Obligation[] = [];
+    const matchedPolicies: string[] = [];
+
     if (rootDecision.effect === 'deny') {
-      if (rootDecision.reasonCode === 'EXPLICIT_DENY' || this.strictDelegation) {
+      if (rootDecision.reasonCode === 'EXPLICIT_DENY' || rootDecision.reasonCode === 'SENSITIVITY_CEILING_EXCEEDED' || this.strictDelegation) {
         return undefined;
       }
       const delDecision = this.authorizeSync({ ...request, subject: rootFrom, operation: 'delegate' });
       if (delDecision.effect !== 'allow') return undefined;
-      return {
-        ...baseDecision,
-        effect: 'allow',
-        reasonCode: 'DELEGATED_ALLOW',
-        matchedPolicies: [`delegation:${grant.id}`],
-        obligations: [...delDecision.obligations, ...rootDecision.obligations],
-      };
+      collectedObligations.push(...delDecision.obligations, ...rootDecision.obligations);
+    } else {
+      collectedObligations.push(...rootDecision.obligations);
     }
+
+    // Re-check every intermediate delegator in multi-hop chains so explicit denies or escalations on any hop apply
+    for (let i = 0; i < chain.length - 1; i++) {
+      const hop = chain[i];
+      if (!hop) return undefined;
+      const intermediate = hop.to;
+      if (!intermediate.authenticated) return undefined;
+      const interDecision = this.authorizeSync({ ...request, subject: intermediate });
+      if (interDecision.reasonCode === 'EXPLICIT_DENY' || interDecision.reasonCode === 'SENSITIVITY_CEILING_EXCEEDED') {
+        return undefined;
+      }
+      if (interDecision.obligations.length > 0) {
+        collectedObligations.push(...interDecision.obligations);
+      }
+    }
+
+    // Collect obligations attached directly to grants along the chain
+    for (const hop of chain) {
+      matchedPolicies.push(`delegation:${hop.id}`);
+      if (hop.obligations?.length) collectedObligations.push(...hop.obligations);
+    }
+
+    // Always apply any escalate guardrails matching the delegatee's actual request (e.g. Priority-50 taint/external-input)
+    const escalateRules = this.escalateRulesFor(request);
+    for (const rule of escalateRules) {
+      matchedPolicies.push(rule.id);
+      if (rule.obligations?.length) collectedObligations.push(...rule.obligations);
+    }
+
     return {
       ...baseDecision,
       effect: 'allow',
       reasonCode: 'DELEGATED_ALLOW',
-      matchedPolicies: [`delegation:${grant.id}`],
-      obligations: [...rootDecision.obligations],
+      matchedPolicies,
+      obligations: collectedObligations,
     };
   }
 
@@ -1039,28 +1800,19 @@ export class Grantbound {
   }
 
   private delegationChainFor(grant: DelegationGrant): string[] {
-    const chain: string[] = [grant.id];
-    let current = grant;
-    const seen = new Set<string>([grant.id]);
-    while (current.parentGrantId && !seen.has(current.parentGrantId)) {
-      seen.add(current.parentGrantId);
-      const parent = this.delegations.get(current.parentGrantId);
-      if (!parent) break;
-      chain.unshift(parent.id);
-      current = parent;
-    }
-    return chain;
+    const chain = this.resolveDelegationChain(grant);
+    return chain ? chain.map(g => g.id) : [grant.id];
   }
 
-  async discover(request: { subject: Subject; purpose?: string; context: RequestContext }): Promise<AuthorizedResource[]> {
+  async discover(request: { subject: Subject; scope?: Scope; purpose?: string; context: RequestContext }): Promise<AuthorizedResource[]> {
     const output: AuthorizedResource[] = [];
     const purpose = request.purpose ?? request.context.purpose;
     for (const resource of this.resources.values()) {
-      const authReq: AuthorizationRequest = { subject: request.subject, operation: 'discover', resource, purpose, context: request.context };
+      const authReq: AuthorizationRequest = { subject: request.subject, operation: 'discover', resource, scope: request.scope, purpose, context: request.context };
       const d = await this.authorize(authReq);
       let allowed = d.effect === 'allow';
       if (!allowed && d.reasonCode === 'NO_MATCHING_ALLOW' && request.subject.authenticated) {
-        const grants = this.activeDelegationsFor(request.subject.id, resource.id, 'discover', purpose);
+        const grants = this.activeDelegationsFor(request.subject.id, resource.id, 'discover', purpose, request.scope);
         allowed = grants.some(grant => this.resolveDelegatedDecisionSync(grant, authReq, d) !== undefined);
       }
       if (allowed) output.push({ ref: { id: resource.id, version: resource.version }, type: resource.type, visibility: 'listed', sensitivity: resource.sensitivity, description: resource.description, capabilities: [] });
@@ -1068,40 +1820,41 @@ export class Grantbound {
     return output;
   }
 
-  async project(request: { subject: Subject; goal?: string; context: RequestContext }): Promise<AuthorizedView> {
+  async project(request: { subject: Subject; goal?: string; scope?: Scope; context: RequestContext; issueTokens?: boolean }): Promise<AuthorizedView> {
     this.pruneExpiredActionTokens();
+    const issueTokens = request.issueTokens ?? true;
     const resources: AuthorizedResource[] = []; const capabilities: AuthorizedCapability[] = [];
     const purpose = request.context.purpose;
     for (const resource of this.resources.values()) {
-      const discoverReq: AuthorizationRequest = { subject: request.subject, operation: 'discover', resource, purpose, context: request.context };
+      const discoverReq: AuthorizationRequest = { subject: request.subject, operation: 'discover', resource, scope: request.scope, purpose, context: request.context };
       const discover = await this.authorize(discoverReq);
       let discoverAllowed = discover.effect === 'allow';
       if (!discoverAllowed && discover.reasonCode === 'NO_MATCHING_ALLOW' && request.subject.authenticated) {
-        const discoverGrants = this.activeDelegationsFor(request.subject.id, resource.id, 'discover', purpose);
-        const readGrants = this.activeDelegationsFor(request.subject.id, resource.id, 'read', purpose);
-        const readBaseReq: AuthorizationRequest = { subject: request.subject, operation: 'read', resource, purpose, context: request.context };
+        const discoverGrants = this.activeDelegationsFor(request.subject.id, resource.id, 'discover', purpose, request.scope);
+        const readGrants = this.activeDelegationsFor(request.subject.id, resource.id, 'read', purpose, request.scope);
+        const readBaseReq: AuthorizationRequest = { subject: request.subject, operation: 'read', resource, scope: request.scope, purpose, context: request.context };
         discoverAllowed = discoverGrants.some(g => this.resolveDelegatedDecisionSync(g, discoverReq, discover) !== undefined)
           || readGrants.some(g => this.resolveDelegatedDecisionSync(g, readBaseReq, discover) !== undefined);
       }
       if (!discoverAllowed) continue;
 
       let visibility: Visibility = 'listed'; let schema: JsonSchema | undefined;
-      const inspectReq: AuthorizationRequest = { subject: request.subject, operation: 'inspect', resource, purpose, context: request.context };
+      const inspectReq: AuthorizationRequest = { subject: request.subject, operation: 'inspect', resource, scope: request.scope, purpose, context: request.context };
       const inspect = await this.authorize(inspectReq);
       const inspectAllowed = inspect.effect === 'allow' || (
         inspect.reasonCode === 'NO_MATCHING_ALLOW'
         && request.subject.authenticated
-        && this.activeDelegationsFor(request.subject.id, resource.id, 'inspect', purpose)
+        && this.activeDelegationsFor(request.subject.id, resource.id, 'inspect', purpose, request.scope)
           .some(g => this.resolveDelegatedDecisionSync(g, inspectReq, inspect) !== undefined)
       );
       if (inspectAllowed) {
         visibility = 'inspectable'; schema = resource.schema;
       }
 
-      const readReq: AuthorizationRequest = { subject: request.subject, operation: 'read', resource, purpose, context: request.context };
+      const readReq: AuthorizationRequest = { subject: request.subject, operation: 'read', resource, scope: request.scope, purpose, context: request.context };
       let read = await this.authorize(readReq);
       if (read.effect !== 'allow' && read.reasonCode === 'NO_MATCHING_ALLOW' && request.subject.authenticated) {
-        for (const grant of this.activeDelegationsFor(request.subject.id, resource.id, 'read', purpose)) {
+        for (const grant of this.activeDelegationsFor(request.subject.id, resource.id, 'read', purpose, request.scope)) {
           const delegatedRead = this.resolveDelegatedDecisionSync(grant, readReq, read);
           if (delegatedRead) { read = delegatedRead; break; }
         }
@@ -1112,17 +1865,27 @@ export class Grantbound {
     }
     for (const capability of this.capabilities.values()) {
       const operation = capability.operation;
-      const capReq: AuthorizationRequest = { subject: request.subject, operation, resource: capability, purpose, context: request.context };
+      const capReq: AuthorizationRequest = { subject: request.subject, operation, resource: capability, scope: request.scope, purpose, context: request.context };
       let d = await this.authorize(capReq);
       if (d.effect !== 'allow' && d.reasonCode === 'NO_MATCHING_ALLOW' && request.subject.authenticated) {
-        for (const grant of this.activeDelegationsFor(request.subject.id, capability.id, operation, purpose)) {
+        for (const grant of this.activeDelegationsFor(request.subject.id, capability.id, operation, purpose, request.scope)) {
           const delegatedCap = this.resolveDelegatedDecisionSync(grant, capReq, d);
           if (delegatedCap) { d = delegatedCap; break; }
         }
       }
       if (d.effect === 'allow') {
-        const actionToken = this.nonce(); const audience = request.context.channel ?? 'default';
-        this.actionTokens.set(actionToken, { capability: capability.id, subjectId: request.subject.id, policyVersion: d.policyVersion, audience, expiresAt: this.clock().getTime() + 5 * 60_000 });
+        let actionToken: string | undefined;
+        if (issueTokens) {
+          actionToken = randomBytes(24).toString('base64url');
+          const audience = request.context.channel ?? 'default';
+          setBounded(this.actionTokens, actionToken, {
+            capability: capability.id,
+            subjectId: request.subject.id,
+            policyVersion: d.policyVersion,
+            audience,
+            expiresAt: this.clock().getTime() + 5 * 60_000,
+          }, MAX_ACTION_TOKENS);
+        }
         const authorized: AuthorizedCapability = { id: capability.id, operation: capability.operation, description: capability.description, inputSchema: capability.inputSchema, outputSchema: capability.outputSchema, risk: capability.risk, sideEffects: capability.sideEffects, confirmation: capability.confirmation, reversibility: capability.reversibility, uiHints: capability.uiHints, obligations: d.obligations, actionToken };
         capabilities.push(authorized);
         const parent = resources.find(resource => resource.ref.id === capability.id); if (parent) parent.capabilities.push(authorized);
@@ -1131,10 +1894,52 @@ export class Grantbound {
     return { viewId: this.nonce(), subjectId: request.subject.id, goal: request.goal, purpose: request.context.purpose, generatedAt: this.clock().toISOString(), policyVersion: this.policy.version(), resources, capabilities, globalObligations: [] };
   }
 
-  async read(request: { subject: Subject; resource: string; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; purpose?: string; delegation?: DelegationGrant; context: RequestContext }): Promise<{ items: unknown[]; receiptId: string; provenanceTags: string[] }> {
+  /** Validate rate_limit and budget_cap obligations atomically, returning pending Map updates or a denial reasonCode. */
+  private evaluateQuotas(
+    subjectId: string,
+    targetId: string,
+    obligations: Obligation[],
+    context: RequestContext,
+  ): { ok: true; pendingRateLimits: Map<string, number[]>; pendingBudgets: Map<string, number> } | { ok: false; reasonCode: 'RATE_LIMIT_EXCEEDED' | 'INVALID_BUDGET_UNITS' | 'BUDGET_EXCEEDED' } {
+    const pendingRateLimits = new Map<string, number[]>();
+    const pendingBudgets = new Map<string, number>();
+    const nowMs = this.clock().getTime();
+    for (const obligation of obligations) {
+      if (obligation.type === 'rate_limit') {
+        const key = `${subjectId}:${targetId}:${obligation.windowMs}:${obligation.maxCalls}`;
+        const current = pendingRateLimits.get(key) ?? (this.rateLimitWindows.get(key) ?? []).filter(ts => nowMs - ts < obligation.windowMs);
+        if (current.length >= obligation.maxCalls) {
+          return { ok: false, reasonCode: 'RATE_LIMIT_EXCEEDED' };
+        }
+        pendingRateLimits.set(key, [...current, nowMs]);
+      } else if (obligation.type === 'budget_cap') {
+        const key = `${subjectId}:${targetId}:${obligation.maxUnits}`;
+        const units = context.budgetUnits ?? 1;
+        if (typeof units !== 'number' || !Number.isFinite(units) || !Number.isInteger(units) || units < 1) {
+          return { ok: false, reasonCode: 'INVALID_BUDGET_UNITS' };
+        }
+        const spent = pendingBudgets.get(key) ?? (this.budgetSpent.get(key) ?? 0);
+        if (spent + units > obligation.maxUnits) {
+          return { ok: false, reasonCode: 'BUDGET_EXCEEDED' };
+        }
+        pendingBudgets.set(key, spent + units);
+      }
+    }
+    return { ok: true, pendingRateLimits, pendingBudgets };
+  }
+
+  private commitQuotas(pendingRateLimits: Map<string, number[]>, pendingBudgets: Map<string, number>): void {
+    for (const [key, next] of pendingRateLimits) setBounded(this.rateLimitWindows, key, next, MAX_RATE_LIMIT_KEYS);
+    for (const [key, next] of pendingBudgets) setBounded(this.budgetSpent, key, next, MAX_BUDGET_KEYS);
+  }
+
+  async read(request: { subject: Subject; resource: string; query?: Record<string, unknown>; fields?: string[]; scope?: Scope; purpose?: string; delegation?: DelegationGrant; confirmation?: Confirmation; context: RequestContext }): Promise<{ items: unknown[]; receiptId: string; provenanceTags: string[] }> {
     const resource = this.resources.get(request.resource); if (!resource?.read) throw new Error('GB_RESOURCE_NOT_READABLE');
     const purpose = request.purpose ?? request.context.purpose;
-    const authReq: AuthorizationRequest = { subject: request.subject, operation: 'read', resource, scope: request.scope, purpose, context: request.context };
+    const evalContext: RequestContext = request.fields !== undefined && request.context.fields === undefined
+      ? { ...request.context, fields: request.fields }
+      : request.context;
+    const authReq: AuthorizationRequest = { subject: request.subject, operation: 'read', resource, scope: request.scope, purpose, context: evalContext };
     let decision = await this.authorize(authReq);
     let usedGrant: DelegationGrant | undefined;
     if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW' && request.subject.authenticated) {
@@ -1142,7 +1947,7 @@ export class Grantbound {
       if (request.delegation) {
         const g = request.delegation;
         if (this.isDelegationChainValid(g) && g.to.id === request.subject.id && matchesResourcePattern(g.capability, resource.id) && g.operations.includes('read') && (!g.purpose || g.purpose === purpose) && matchesScope(g.scope, request.scope)) {
-          candidates.push(g);
+          candidates.push(this.delegations.get(g.id)!);
         }
       } else {
         candidates.push(...this.activeDelegationsFor(request.subject.id, resource.id, 'read', purpose, request.scope));
@@ -1157,28 +1962,83 @@ export class Grantbound {
       }
     }
     if (decision.effect !== 'allow') {
-      await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: request.context.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], provenance: request.context.provenance, decision });
+      await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], provenance: evalContext.provenance, decision });
       throw new Error(`GB_NOT_AUTHORIZED:${decision.reasonCode}`);
     }
-    const raw = await resource.read({ subject: request.subject, query: request.query, fields: request.fields, scope: request.scope, context: request.context });
+
+    const readInput = { query: request.query, fields: request.fields, scope: request.scope };
+    const readInputHash = canonicalConfirmationHash({
+      capability: resource.id,
+      operation: 'read',
+      input: readInput,
+      policyVersion: decision.policyVersion,
+      subjectId: request.subject.id,
+      ...(request.scope !== undefined ? { scope: request.scope } : {}),
+      ...(purpose !== undefined ? { purpose } : {}),
+    }, this.confirmationKey);
+
+    const requiresReadConfirmation = decision.obligations.some(
+      o => o.type === 'preview_changes' || o.type === 'human_review' || o.type === 'require_confirmation',
+    );
+    if (requiresReadConfirmation) {
+      const syntheticCap: Capability = {
+        ...resource,
+        type: 'capability',
+        operation: 'read',
+        inputSchema: resource.schema,
+        outputSchema: resource.schema,
+        sideEffects: [],
+        risk: 'medium',
+        confirmation: decision.obligations.some(o => o.type === 'human_review' || (o.type === 'require_confirmation' && o.mode === 'human_review')) ? 'human_review' : 'explicit',
+        idempotency: 'none',
+        reversibility: 'irreversible',
+        handler: async () => undefined,
+      };
+      const syntheticExecReq: ExecutionRequest = {
+        subject: request.subject,
+        capability: resource.id,
+        operation: 'read',
+        input: readInput,
+        scope: request.scope,
+        purpose,
+        confirmation: request.confirmation,
+        context: evalContext,
+      };
+      if (!(await this.verifyConfirmation(request.confirmation, readInputHash, syntheticExecReq, syntheticCap, decision))) {
+        const deniedDecision: Decision = { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' };
+        await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], provenance: evalContext.provenance, inputHash: readInputHash, decision: deniedDecision });
+        throw new Error('GB_NOT_AUTHORIZED:CONFIRMATION_REQUIRED');
+      }
+    }
+
+    const quota = this.evaluateQuotas(request.subject.id, resource.id, decision.obligations, evalContext);
+    if (!quota.ok) {
+      const deniedDecision: Decision = { ...decision, effect: 'deny', reasonCode: quota.reasonCode };
+      await this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), onBehalfOf: evalContext.onBehalfOf, capability: resource.id, operation: 'read', resourceRefs: [{ id: resource.id }], provenance: evalContext.provenance, inputHash: readInputHash, decision: deniedDecision });
+      throw new Error(`GB_NOT_AUTHORIZED:${quota.reasonCode}`);
+    }
+    this.commitQuotas(quota.pendingRateLimits, quota.pendingBudgets);
+
+    const raw = await resource.read({ subject: request.subject, query: request.query, fields: request.fields, scope: request.scope, context: evalContext });
     const fields = decision.obligations.filter(o => o.type === 'redact').flatMap(o => o.fields); const items = raw.map(item => redactValue(item, fields));
     const provenanceTags = [...new Set([...(resource.provenanceTags ?? []), ...(resource.sensitivity === 'restricted' ? ['restricted_data'] : [])])];
     const receipt = await this.record({
       status: 'succeeded',
       actor: receiptActor(request.subject),
-      onBehalfOf: request.context.onBehalfOf,
+      onBehalfOf: evalContext.onBehalfOf,
       delegationChain: usedGrant ? this.delegationChainFor(usedGrant) : undefined,
-      provenance: provenanceTags.length ? provenanceTags : request.context.provenance,
+      approvedBy: request.confirmation?.confirmedBy,
+      provenance: provenanceTags.length ? provenanceTags : evalContext.provenance,
       capability: resource.id,
       operation: 'read',
       resourceRefs: [{ id: resource.id }],
-      inputHash: hash({ query: request.query, fields: request.fields, scope: request.scope }, this.confirmationKey),
+      inputHash: hash(readInput, this.confirmationKey),
       decision,
     });
     return { items, receiptId: receipt.id, provenanceTags };
   }
 
-  async prepare(request: { subject: Subject; capability: string; input: unknown; scope?: Scope; purpose?: string; context: RequestContext }): Promise<{ request: ExecutionRequest; inputHash: string; preview: { capability: string; input: unknown; sideEffects: string[]; risk: Risk; uiHints?: UiHints }; obligations: Obligation[] }> {
+  async prepare(request: { subject: Subject; capability: string; input: unknown; scope?: Scope; purpose?: string; context: RequestContext }): Promise<{ request: ExecutionRequest; inputHash: string; preview: { capability: string; input: unknown; sideEffects: string[]; risk: Risk; uiHints?: UiHints }; obligations: Obligation[]; requiresConfirmation: boolean }> {
     const capability = this.capabilities.get(request.capability); if (!capability) throw new Error('GB_CAPABILITY_NOT_FOUND');
     const errors = validateSchema(request.input, capability.inputSchema); if (errors.length) throw new Error(`GB_INVALID_INPUT:${errors.join(';')}`);
     const operation = capability.operation;
@@ -1192,18 +2052,19 @@ export class Grantbound {
       }
     }
     if (decision.effect !== 'allow') throw new Error(`GB_NOT_AUTHORIZED:${decision.reasonCode}`);
-    const inputHash = canonicalConfirmationHash({ capability: capability.id, operation, input: request.input, policyVersion: decision.policyVersion }, this.confirmationKey);
+    const inputHash = canonicalConfirmationHash({
+      capability: capability.id,
+      operation,
+      input: request.input,
+      policyVersion: decision.policyVersion,
+      subjectId: request.subject.id,
+      ...(request.scope !== undefined ? { scope: request.scope } : {}),
+      ...(purpose !== undefined ? { purpose } : {}),
+    }, this.confirmationKey);
     const expiresAt = this.clock().getTime() + DEFAULT_PREPARED_TTL_MS;
     this.pruneExpiredPrepared();
-    setBounded(this.prepared, decision.requestId, {
-      decision,
-      subjectId: request.subject.id,
-      capabilityId: capability.id,
-      inputHash,
-      expiresAt,
-    }, MAX_PREPARED_ENTRIES);
     if (this.persistence) {
-      void this.persistence.savePreparedAction({
+      await this.persistence.savePreparedAction({
         requestId: decision.requestId,
         subjectId: request.subject.id,
         capabilityId: capability.id,
@@ -1212,15 +2073,23 @@ export class Grantbound {
         decision,
         policyVersion: decision.policyVersion,
         expiresAt: new Date(expiresAt).toISOString(),
-      }).catch(error => {
-        console.error('Grantbound persistence savePreparedAction failed', error);
       });
     }
+    setBounded(this.prepared, decision.requestId, {
+      decision,
+      subjectId: request.subject.id,
+      capabilityId: capability.id,
+      inputHash,
+      expiresAt,
+    }, MAX_PREPARED_ENTRIES);
+    setBounded(this.preparedByHash, inputHash, decision.requestId, MAX_PREPARED_ENTRIES);
+    this.consumedPreparedHashes.delete(inputHash);
     return {
       request: { ...request, purpose, requestId: decision.requestId, operation, resource: capability },
       inputHash,
       preview: { capability: capability.id, input: request.input, sideEffects: capability.sideEffects, risk: capability.risk, uiHints: capability.uiHints },
       obligations: decision.obligations,
+      requiresConfirmation: this.requiresConfirmation(capability, decision),
     };
   }
 
@@ -1271,9 +2140,15 @@ export class Grantbound {
     const purpose = request.purpose ?? request.context.purpose;
     let inputHash: string;
     try {
-      inputHash = capability
-        ? canonicalConfirmationHash({ capability: capability.id, operation: capability.operation, input: request.input, policyVersion: this.policy.version() }, this.confirmationKey)
-        : canonicalConfirmationHash({ capability: request.capability, operation: request.operation ?? 'execute', input: request.input, policyVersion: this.policy.version() }, this.confirmationKey);
+      inputHash = canonicalConfirmationHash({
+        capability: capability ? capability.id : request.capability,
+        operation: capability ? capability.operation : (request.operation ?? 'execute'),
+        input: request.input,
+        policyVersion: this.policy.version(),
+        subjectId: request.subject.id,
+        ...(request.scope !== undefined ? { scope: request.scope } : {}),
+        ...(purpose !== undefined ? { purpose } : {}),
+      }, this.confirmationKey);
     } catch {
       return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: request.capability, operation: capability?.operation ?? request.operation ?? 'execute', decision: this.denial(request, 'INVALID_INPUT') }) };
     }
@@ -1300,6 +2175,7 @@ export class Grantbound {
       return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'INVALID_DELEGATION') }) };
     }
 
+    let boundPreparedRequestId: string | undefined;
     let hasPreparedBinding = false;
     if (request.requestId) {
       if (this.consumedPreparedIds.has(request.requestId)) {
@@ -1308,6 +2184,7 @@ export class Grantbound {
       const memPrepared = this.prepared.get(request.requestId);
       if (memPrepared) {
         hasPreparedBinding = true;
+        boundPreparedRequestId = request.requestId;
         if (
           memPrepared.decision.policyVersion !== this.policy.version()
           || memPrepared.subjectId !== request.subject.id
@@ -1327,6 +2204,7 @@ export class Grantbound {
         }
         if (persistedPrepared) {
           hasPreparedBinding = true;
+          boundPreparedRequestId = request.requestId;
           const expMs = persistedPrepared.expiresAt ? parseTimestampMs(persistedPrepared.expiresAt) : Number.POSITIVE_INFINITY;
           if (
             persistedPrepared.policyVersion !== this.policy.version()
@@ -1334,12 +2212,32 @@ export class Grantbound {
             || persistedPrepared.subjectId !== request.subject.id
             || persistedPrepared.capabilityId !== capability.id
             || !hashesMatch(persistedPrepared.inputHash, inputHash)
-            || !Number.isFinite(expMs) && persistedPrepared.expiresAt !== undefined
+            || (!Number.isFinite(expMs) && persistedPrepared.expiresAt !== undefined)
             || expMs <= this.clock().getTime()
           ) {
             return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
           }
         }
+      }
+    } else if (request.confirmation) {
+      // Even when caller omits requestId, bind to prepared action by inputHash to block single-use confirmation replay
+      const mappedId = this.preparedByHash.get(inputHash);
+      if (mappedId) {
+        const memPrepared = this.prepared.get(mappedId);
+        if (
+          !memPrepared
+          || this.consumedPreparedIds.has(mappedId)
+          || memPrepared.decision.policyVersion !== this.policy.version()
+          || memPrepared.subjectId !== request.subject.id
+          || memPrepared.capabilityId !== capability.id
+          || memPrepared.expiresAt <= this.clock().getTime()
+        ) {
+          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
+        }
+        hasPreparedBinding = true;
+        boundPreparedRequestId = mappedId;
+      } else if (this.consumedPreparedHashes.has(inputHash) && !request.idempotencyKey) {
+        return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
       }
     }
 
@@ -1350,11 +2248,14 @@ export class Grantbound {
 
     const authReq: AuthorizationRequest = { ...request, purpose, operation, resource: capability, proposedInput: request.input };
     let decision = await this.authorize(authReq);
-    let usedGrant = request.delegation;
+    let usedGrant = request.delegation ? this.delegations.get(request.delegation.id) : undefined;
     if (decision.effect !== 'allow' && decision.reasonCode === 'NO_MATCHING_ALLOW' && request.subject.authenticated) {
       const candidates: DelegationGrant[] = [];
-      if (usedGrant) {
-        if (this.validDelegation(usedGrant, request, capability)) candidates.push(usedGrant);
+      if (request.delegation) {
+        if (this.validDelegation(request.delegation, request, capability)) {
+          const stored = this.delegations.get(request.delegation.id);
+          if (stored) candidates.push(stored);
+        }
       } else {
         candidates.push(...this.activeDelegationsFor(request.subject.id, capability.id, operation, purpose, request.scope));
       }
@@ -1372,8 +2273,7 @@ export class Grantbound {
       return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision }) };
     }
     // Check confirmation BEFORE consuming rate_limit or budget_cap slots, and before returning cached idempotency
-    const requiresConfirmation = capability.confirmation !== 'none' || decision.obligations.some(obligation => obligation.type === 'preview_changes' || obligation.type === 'human_review' || obligation.type === 'require_confirmation');
-    if (requiresConfirmation && !(await this.verifyConfirmation(request.confirmation, inputHash, request, capability, decision))) {
+    if (this.requiresConfirmation(capability, decision) && !(await this.verifyConfirmation(request.confirmation, inputHash, request, capability, decision))) {
       return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'CONFIRMATION_REQUIRED' } }) };
     }
     // Return cached or in-flight idempotent response only AFTER current policy/confirmation authorization succeeds
@@ -1394,42 +2294,31 @@ export class Grantbound {
         return await inFlight.promise;
       }
     }
-    // Validate ALL rate_limit and budget_cap obligations atomically before committing any counters
-    const pendingRateLimits: Array<{ key: string; next: number[] }> = [];
-    const pendingBudgets: Array<{ key: string; next: number }> = [];
-    const nowMs = this.clock().getTime();
-    for (const obligation of decision.obligations) {
-      if (obligation.type === 'rate_limit') {
-        const key = `${request.subject.id}:${capability.id}:${obligation.windowMs}:${obligation.maxCalls}`;
-        const recent = (this.rateLimitWindows.get(key) ?? []).filter(ts => nowMs - ts < obligation.windowMs);
-        if (recent.length >= obligation.maxCalls) {
-          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'RATE_LIMIT_EXCEEDED' } }) };
-        }
-        pendingRateLimits.push({ key, next: [...recent, nowMs] });
-      } else if (obligation.type === 'budget_cap') {
-        const key = `${request.subject.id}:${capability.id}:${obligation.maxUnits}`;
-        const units = request.context.budgetUnits ?? 1;
-        if (typeof units !== 'number' || !Number.isFinite(units) || !Number.isInteger(units) || units < 1) {
-          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'INVALID_BUDGET_UNITS' } }) };
-        }
-        const spent = this.budgetSpent.get(key) ?? 0;
-        if (spent + units > obligation.maxUnits) {
-          return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: 'BUDGET_EXCEEDED' } }) };
-        }
-        pendingBudgets.push({ key, next: spent + units });
-      }
+    // If idempotencyKey wasn't hit above, still block replayed consumedPreparedHashes
+    if (!boundPreparedRequestId && request.confirmation && this.consumedPreparedHashes.has(inputHash)) {
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
     }
 
-    // Consume prepared requestId BEFORE dispatching handler to prevent TOCTOU concurrent replay
-    if (request.requestId && hasPreparedBinding) {
-      if (this.consumedPreparedIds.has(request.requestId)) {
+    // Validate ALL rate_limit and budget_cap obligations atomically before committing any counters
+    const quota = this.evaluateQuotas(request.subject.id, capability.id, decision.obligations, request.context);
+    if (!quota.ok) {
+      return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: { ...decision, effect: 'deny', reasonCode: quota.reasonCode } }) };
+    }
+
+    // Consume prepared binding BEFORE dispatching handler to prevent TOCTOU concurrent replay
+    if (boundPreparedRequestId && hasPreparedBinding) {
+      if (this.consumedPreparedIds.has(boundPreparedRequestId)) {
         return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
       }
-      this.prepared.delete(request.requestId);
-      addBounded(this.consumedPreparedIds, request.requestId, MAX_CONSUMED_PREPARED);
+      this.prepared.delete(boundPreparedRequestId);
+      if (this.preparedByHash.get(inputHash) === boundPreparedRequestId) {
+        this.preparedByHash.delete(inputHash);
+      }
+      addBounded(this.consumedPreparedIds, boundPreparedRequestId, MAX_CONSUMED_PREPARED);
+      addBounded(this.consumedPreparedHashes, inputHash, MAX_CONSUMED_PREPARED);
       if (this.persistence?.consumePreparedAction) {
         try {
-          const consumed = await this.persistence.consumePreparedAction(request.requestId);
+          const consumed = await this.persistence.consumePreparedAction(boundPreparedRequestId);
           if (consumed === false) {
             return { receipt: await this.recordDenied({ status: 'denied', actor, onBehalfOf, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision: this.denial(request, 'PREPARED_DECISION_STALE') }) };
           }
@@ -1440,15 +2329,21 @@ export class Grantbound {
       }
     }
 
-    for (const entry of pendingRateLimits) setBounded(this.rateLimitWindows, entry.key, entry.next, MAX_RATE_LIMIT_KEYS);
-    for (const entry of pendingBudgets) setBounded(this.budgetSpent, entry.key, entry.next, MAX_BUDGET_KEYS);
+    // Consume single-use actionToken after all checks succeed
+    if (request.actionToken) {
+      this.actionTokens.delete(request.actionToken);
+    }
+
+    this.commitQuotas(quota.pendingRateLimits, quota.pendingBudgets);
 
     const delegationChain = usedGrant ? this.delegationChainFor(usedGrant) : undefined;
     const approvedBy = request.confirmation?.confirmedBy;
+    const redactFields = decision.obligations.filter(o => o.type === 'redact').flatMap(o => o.fields);
 
     const runExecution = async (): Promise<{ receipt: Receipt; result?: unknown }> => {
       try {
-        const result = await capability.handler(request.input, { ...request.context, requestId: decision.requestId, idempotencyKey: request.idempotencyKey, actorId: request.subject.id, signal: request.signal, onProgress: request.onProgress });
+        const rawResult = await capability.handler(request.input, { ...request.context, requestId: decision.requestId, idempotencyKey: request.idempotencyKey, actorId: request.subject.id, signal: request.signal, onProgress: request.onProgress });
+        const result = redactFields.length > 0 && rawResult !== undefined ? redactValue(rawResult, redactFields) : rawResult;
         const resultSummary = this.summarizeResult({ operation, capability: capability.id, status: 'succeeded', result });
         const receipt = await this.record({ status: 'succeeded', actor, onBehalfOf, delegationChain, approvedBy, provenance, capability: capability.id, operation, resourceRefs: refs, inputHash, decision, reversibleBy: capability.reversibility !== 'irreversible' ? capability.reverseCapability : undefined, resultSummary });
         if (idempKey) setBounded(this.idempotency, idempKey, { inputHash, receipt, result }, MAX_IDEMPOTENCY_ENTRIES);
@@ -1472,14 +2367,21 @@ export class Grantbound {
     return receipt;
   }
 
-  async delegate(request: { from: Subject; to: Subject; capability: string; operations: Operation[]; scope?: Scope; purpose?: string; expiresInMs: number; parentGrantId?: string; maxDepth?: number; enforceAttenuation?: boolean }): Promise<DelegationGrant> {
+  async delegate(request: { from: Subject; to: Subject; capability: string; operations: Operation[]; scope?: Scope; purpose?: string; expiresInMs: number; parentGrantId?: string; maxDepth?: number; enforceAttenuation?: boolean; obligations?: Obligation[] }): Promise<DelegationGrant> {
     if (!request.from.authenticated) throw new Error('GB_NOT_AUTHORIZED:NO_ACCOUNT');
     if (!Number.isFinite(request.expiresInMs) || request.expiresInMs <= 0) throw new Error('GB_INVALID_INPUT:INVALID_EXPIRES_IN_MS');
+    if (!Array.isArray(request.operations) || request.operations.length === 0 || !request.operations.every(isKnownOperation)) {
+      throw new Error('GB_INVALID_INPUT:INVALID_OPERATIONS');
+    }
+    const requestedMaxDepth = request.maxDepth ?? 0;
+    if (!Number.isInteger(requestedMaxDepth) || requestedMaxDepth < 0 || requestedMaxDepth > 32) {
+      throw new Error('GB_INVALID_INPUT:INVALID_MAX_DEPTH');
+    }
     const resource = this.resources.get(request.capability);
     if (!resource && !request.capability.includes('*')) throw new Error('GB_RESOURCE_NOT_FOUND');
     const targetRef: ResourceRef = resource ?? { id: request.capability };
     const expiresAt = new Date(this.clock().getTime() + request.expiresInMs);
-    const requestedMaxDepth = request.maxDepth ?? 0;
+    let inheritedObligations: Obligation[] | undefined = request.obligations ? structuredClone(request.obligations) : undefined;
 
     if (request.parentGrantId) {
       const parent = this.delegations.get(request.parentGrantId);
@@ -1506,6 +2408,9 @@ export class Grantbound {
       if (parent.scope && !matchesScope(parent.scope, request.scope)) {
         throw new Error('GB_NOT_AUTHORIZED:ATTENUATION_VIOLATION');
       }
+      if (parent.obligations?.length) {
+        inheritedObligations = [...structuredClone(parent.obligations), ...(inheritedObligations ?? [])];
+      }
     } else {
       const d = await this.authorize({ subject: request.from, operation: 'delegate', resource: targetRef, purpose: request.purpose, scope: request.scope, context: { purpose: request.purpose } });
       if (d.effect !== 'allow') throw new Error(`GB_NOT_AUTHORIZED:${d.reasonCode}`);
@@ -1517,30 +2422,30 @@ export class Grantbound {
       }
     }
 
-    const grant: DelegationGrant = {
+    this.pruneExpiredDelegations();
+    const grant: DelegationGrant = cloneDelegation({
       id: this.nonce(),
       from: request.from,
       to: request.to,
       capability: request.capability,
-      operations: request.operations,
+      operations: [...new Set(request.operations)],
       scope: request.scope,
       purpose: request.purpose,
       expiresAt: expiresAt.toISOString(),
       parentGrantId: request.parentGrantId,
       maxDepth: requestedMaxDepth,
-    };
-    this.delegations.set(grant.id, grant);
+      obligations: inheritedObligations,
+    });
     if (this.persistence) {
-      void this.persistence.appendDelegation(grant).catch(error => {
-        console.error('Grantbound persistence appendDelegation failed', error);
-      });
+      await this.persistence.appendDelegation(grant);
     }
+    this.delegations.set(grant.id, grant);
     this.emitViewInvalidation({ type: 'grant_added', policyVersion: this.policy.version(), grantId: grant.id, subjectId: grant.to.id, resourceId: grant.capability, at: this.clock().toISOString() });
-    return grant;
+    return cloneDelegation(grant);
   }
 
-  /** Revoke a delegation grant and cascade-revoke all descendant grants derived from it. */
-  revokeGrant(grantId: string): void {
+  /** Revoke a delegation grant and cascade-revoke all descendant grants derived from it. Updates memory synchronously and awaits durable persistence. */
+  revokeGrant(grantId: string): Promise<void> {
     const toRevoke = new Set<string>([grantId]);
     let added = true;
     while (added) {
@@ -1552,27 +2457,45 @@ export class Grantbound {
         }
       }
     }
+    const revokedEntries: Array<{ id: string; existing?: DelegationGrant }> = [];
     for (const id of toRevoke) {
       const existing = this.delegations.get(id);
       this.delegations.delete(id);
-      if (this.persistence) {
-        void this.persistence.revokeGrant(id).catch(error => {
-          console.error('Grantbound persistence revokeGrant failed', error);
-        });
-      }
-      this.emitViewInvalidation({ type: 'grant_revoked', policyVersion: this.policy.version(), grantId: id, subjectId: existing?.to.id, resourceId: existing?.capability, at: this.clock().toISOString() });
+      revokedEntries.push({ id, existing });
     }
+    if (revokedEntries.some(e => e.existing !== undefined)) {
+      this.policy.bumpRevision();
+    }
+    const nowIso = this.clock().toISOString();
+    for (const { id, existing } of revokedEntries) {
+      this.emitViewInvalidation({ type: 'grant_revoked', policyVersion: this.policy.version(), grantId: id, subjectId: existing?.to.id, resourceId: existing?.capability, at: nowIso });
+    }
+    if (!this.persistence) return Promise.resolve();
+    const persistence = this.persistence;
+    return (async () => {
+      for (const { id } of revokedEntries) {
+        await persistence.revokeGrant(id);
+      }
+    })();
   }
 
   async reverse(receiptId: string, request: Omit<ExecutionRequest, 'capability' | 'input'> & { capability?: string }): Promise<Receipt> {
-    const original = this.receipts.all().find(receipt => receipt.id === receiptId);
+    let original = this.receipts.all().find(receipt => receipt.id === receiptId);
+    if (!original && this.persistence) {
+      if (this.persistence.receiptById) {
+        original = await this.persistence.receiptById(receiptId);
+      } else {
+        const persisted = await this.persistence.receipts();
+        original = persisted.find(receipt => receipt.id === receiptId);
+      }
+    }
     if (!original?.reversibleBy) {
       return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: request.capability ?? 'unknown', operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: request.capability ?? 'unknown', input: { receiptId } }, 'RECEIPT_NOT_REVERSIBLE') });
     }
     if (request.capability && request.capability !== original.reversibleBy) {
       return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: request.capability, operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: request.capability, input: { receiptId } }, 'REVERSAL_CAPABILITY_MISMATCH') });
     }
-    if (this.reversedReceipts.has(receiptId)) {
+    if (this.reversedReceipts.has(receiptId) || Boolean(original.reversedAt)) {
       return this.recordDenied({ status: 'denied', actor: receiptActor(request.subject), capability: original.reversibleBy, operation: 'execute', inputHash: hash({ receiptId }, this.confirmationKey), decision: this.denial({ ...request, capability: original.reversibleBy, input: { receiptId } }, 'RECEIPT_ALREADY_REVERSED') });
     }
     if (!request.subject.authenticated) {
@@ -1587,14 +2510,34 @@ export class Grantbound {
     }
     this.reversedReceipts.add(receiptId);
     const result = await this.execute({ ...request, capability: original.reversibleBy, input: { receiptId, original: original.resultSummary }, context: { ...request.context, purpose: request.purpose ?? 'reverse' } });
-    if (result.status !== 'succeeded') this.reversedReceipts.delete(receiptId);
+    if (result.status !== 'succeeded') {
+      this.reversedReceipts.delete(receiptId);
+    } else {
+      const reversedAt = this.clock().toISOString();
+      original.reversedAt = reversedAt;
+      if (this.persistence?.markReceiptReversed) {
+        await this.persistence.markReceiptReversed(receiptId, reversedAt);
+      }
+    }
     return result;
   }
 
-  confirm(token: string, input: unknown, subjectId: string, approverSubject?: Subject): Confirmation {
+  confirm(
+    token: string,
+    input: unknown,
+    subjectId: string,
+    approverSubject?: Subject,
+    options?: { audience?: string; scope?: Scope; purpose?: string },
+  ): Confirmation {
     const action = this.actionTokens.get(token);
     if (!action || action.expiresAt <= this.clock().getTime()) throw new Error('INVALID_ACTION_TOKEN');
-    if (action.subjectId !== subjectId && (!approverSubject || approverSubject.id !== subjectId)) throw new Error('INVALID_ACTION_TOKEN');
+    if (action.policyVersion !== this.policy.version()) throw new Error('INVALID_ACTION_TOKEN');
+    if (options?.audience && action.audience !== options.audience) throw new Error('INVALID_ACTION_TOKEN');
+    if (action.subjectId !== subjectId) {
+      if (!approverSubject || approverSubject.id !== subjectId || !approverSubject.authenticated || approverSubject.type !== 'user') {
+        throw new Error('INVALID_ACTION_TOKEN');
+      }
+    }
     const capability = this.capabilities.get(action.capability);
     return {
       inputHash: canonicalConfirmationHash({
@@ -1602,6 +2545,9 @@ export class Grantbound {
         operation: capability?.operation ?? 'execute',
         input,
         policyVersion: action.policyVersion,
+        subjectId: action.subjectId,
+        ...(options?.scope !== undefined ? { scope: options.scope } : {}),
+        ...(options?.purpose !== undefined ? { purpose: options.purpose } : {}),
       }, this.confirmationKey),
       confirmedBy: subjectId,
       approverSubject,
@@ -1676,11 +2622,17 @@ export class Grantbound {
     if (typeof setting === 'function') return setting(context);
     return true;
   }
+  private async finalizeAndAppendReceipt(receipt: Receipt): Promise<void> {
+    if (this.signReceipt) {
+      receipt.signature = await this.signReceipt(receipt);
+    }
+    await this.receipts.append(receipt);
+  }
   private async recordDenied(input: Omit<Receipt, 'id' | 'createdAt'>): Promise<Receipt> {
-    const receipt = { ...input, status: 'denied' as const, resultSummary: undefined, confirmation: undefined, id: this.nonce(), createdAt: this.clock().toISOString() };
+    const receipt: Receipt = { ...input, status: 'denied' as const, resultSummary: undefined, confirmation: undefined, id: this.nonce(), createdAt: this.clock().toISOString() };
     delete receipt.resultSummary;
     if (this.shouldWriteDenied({ operation: receipt.operation ?? 'execute', capability: receipt.capability, actor: receipt.actor, reasonCode: receipt.decision.reasonCode, subject: undefined })) {
-      try { await this.receipts.append(receipt); }
+      try { await this.finalizeAndAppendReceipt(receipt); }
       catch (error) {
         console.error('Grantbound denied-receipt write failed', error);
       }
@@ -1688,8 +2640,8 @@ export class Grantbound {
     return receipt;
   }
   private async record(input: Omit<Receipt, 'id' | 'createdAt'>): Promise<Receipt> {
-    const receipt = { ...input, id: this.nonce(), createdAt: this.clock().toISOString() };
-    await this.receipts.append(receipt);
+    const receipt: Receipt = { ...input, id: this.nonce(), createdAt: this.clock().toISOString() };
+    await this.finalizeAndAppendReceipt(receipt);
     return receipt;
   }
 }
@@ -1716,13 +2668,26 @@ export interface GrantboundOptions {
   approverPolicy?: ApproverPolicy;
   /** When true (default), delegate() requires `from` to hold every delegated operation and re-validates the root delegator at execution time. */
   strictDelegation?: boolean;
+  /** When true (default), any matching `deny` policy overrides `allow` policies regardless of priority. Set false for legacy priority-band override semantics. */
+  denyOverrides?: boolean;
+  /** Enable SHA-256 hash chaining on built-in MemoryReceiptSink / PersistentReceiptSink. Default true. */
+  hashChainReceipts?: boolean;
+  /** Optional cryptographic signature hook invoked on every receipt before persistence (e.g. Ed25519 / KMS / 21 CFR Part 11). */
+  signReceipt?: (receipt: Receipt) => string | Promise<string>;
+  /** Maximum priority allowed for non-system (`system !== true`) custom policies (e.g. 49 to reserve >= 50 for system guardrails). */
+  maxCustomPolicyPriority?: number;
+  /** Automatically persist declarative policy mutations (`allow`/`deny`/`guardrail`/`replace`/`remove`) when `persistence` is configured. Default true. */
+  persistPolicies?: boolean;
 }
 export function createGrantbound(options: GrantboundOptions = {}): Grantbound { const grantbound = new Grantbound(options); for (const item of options.registry ?? []) grantbound.register(item); return grantbound; }
 /** Convenience: creates a Grantbound and documents that the policy starts closed. Use this at the top of host setup to make the deny-by-default guarantee explicit. */
 export function denyByDefault(options: GrantboundOptions = {}): Grantbound { return createGrantbound(options); }
 export function verifyActionToken(view: AuthorizedView, token: string): AuthorizedCapability | undefined { return view.capabilities.find(capability => capability.actionToken === token); }
 export function canonicalInputHash(input: unknown, confirmationKey?: string): string { return hash(input, confirmationKey); }
-export function canonicalConfirmationHash(binding: { capability: string; operation: Operation; input: unknown; policyVersion?: string }, confirmationKey?: string): string {
+export function canonicalConfirmationHash(
+  binding: { capability: string; operation: Operation; input: unknown; policyVersion?: string; subjectId?: string; scope?: Scope; purpose?: string },
+  confirmationKey?: string,
+): string {
   return hash(binding, confirmationKey);
 }
 export function hashesMatch(left: string, right: string): boolean {
@@ -1759,7 +2724,7 @@ export function defineCapability(config: DefineCapabilityInput): Capability {
 export function inMemoryReceipts(): MemoryReceiptSink { return new MemoryReceiptSink(); }
 export const conditions = {
   subjectIs: (id: string): Condition => request => request.subject.id === id,
-  roleIs: (role: string): Condition => request => request.subject.attributes.role === role,
+  roleIs: (role: string): Condition => request => request.subject.attributes.role === role || (Array.isArray(request.subject.attributes.roles) && request.subject.attributes.roles.includes(role)),
   ownerIsSubject: (owner: string): Condition => request => owner === request.subject.id,
   resourceInWorkspace: (workspace: string): Condition => request => request.scope?.workspace === workspace || request.context.workspace === workspace || request.context.workspaceId === workspace,
   fieldsWithin: (fields: string[]): Condition => request => { const requested = (request.context.fields ?? request.scope?.fields) as unknown; return Array.isArray(requested) && requested.every(field => fields.includes(String(field))); },
@@ -1768,7 +2733,9 @@ export const conditions = {
   timeBetween: (startHour: number, endHour: number): Condition => request => {
     const now = request.context.now instanceof Date && Number.isFinite(request.context.now.getTime()) ? request.context.now : new Date();
     const hour = now.getUTCHours();
-    return hour >= startHour && hour < endHour;
+    if (startHour <= endHour) return hour >= startHour && hour < endHour;
+    // Overnight window (e.g. 22 -> 6)
+    return hour >= startHour || hour < endHour;
   },
   deviceTrustAtLeast: (level: number): Condition => request => {
     const v = request.context.deviceTrust;
@@ -1838,6 +2805,28 @@ function sanitizeMcpError(error: unknown): string {
   return 'Request failed';
 }
 
+function sanitizeReceiptForWire(receipt: Receipt, exposePolicyMetadata: boolean): Receipt {
+  if (exposePolicyMetadata) return receipt;
+  return {
+    ...receipt,
+    decision: {
+      ...receipt.decision,
+      matchedPolicies: [],
+      policyVersion: 'redacted',
+    },
+  };
+}
+
+function mcpAnnotationsFor(cap: AuthorizedCapability): { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean } {
+  const isReadOnly = cap.operation === 'read' || cap.operation === 'discover' || cap.operation === 'inspect';
+  const isDestructive = cap.operation === 'delete' || cap.risk === 'high' || cap.risk === 'critical';
+  const isIdempotent = isReadOnly || cap.sideEffects.length === 0;
+  const openWorldHint = cap.sideEffects.some(se => /external|network|email|http|webhook|send|publish/i.test(se));
+  return { readOnlyHint: isReadOnly, destructiveHint: isDestructive, idempotentHint: isIdempotent, openWorldHint };
+}
+
+const MAX_MCP_SUBSCRIPTIONS = 1024;
+
 export interface CreateMCPServerOptions {
   grantbound: Grantbound;
   name: string;
@@ -1845,73 +2834,212 @@ export interface CreateMCPServerOptions {
   resolveContext?: (request: MCPRequest, subject: Subject, clientContext: RequestContext) => Promise<RequestContext> | RequestContext;
   resolveConfirmation?: (request: MCPRequest, subject: Subject, rawConfirmation: Confirmation | undefined) => Promise<Confirmation | undefined> | Confirmation | undefined;
   prompts?: MCPPrompt[];
+  /** When true, include `matchedPolicies` and `policyVersion` in MCP tool call receipts. Default false (redacted to prevent policy enumeration). */
+  exposePolicyMetadata?: boolean;
+  /** When true, unregistered prompts require an explicit policy instead of allowing any authenticated subject. Default false. */
+  requireExplicitPromptPolicy?: boolean;
+  /** When true, `tools/list` also includes capabilities with `discover` access (marked with `_grantbound.callable: false`). Default false. */
+  listDiscoverableTools?: boolean;
 }
 
 export function createMCPServer(options: CreateMCPServerOptions) {
   const { grantbound } = options;
   const ANONYMOUS_MCP_SUBJECT: Subject = { id: 'anonymous', type: 'service', authenticated: false, attributes: {} };
+  const activeSubscriptions = new Map<string, { subjectId: string; resourceId: string; subscription: Subscription }>();
   const promptResourceId = (promptName: string): string | undefined => {
     if (grantbound.getResource(`prompt:${promptName}`)) return `prompt:${promptName}`;
     if (grantbound.getResource(promptName)) return promptName;
     return undefined;
   };
-  return { async handle(request: MCPRequest): Promise<MCPResponse> {
-    try {
-      const params = request.params ?? {};
-      const subjectValue = options.authenticate ? await options.authenticate(request) : { ...ANONYMOUS_MCP_SUBJECT, attributes: {} };
-      const clientContext = sanitizeMcpContext(params.context);
-      const context = options.resolveContext ? await options.resolveContext(request, subjectValue, clientContext) : clientContext;
-      const session: MCPSession = { id: randomUUID(), subject: subjectValue, purpose: context.purpose, transport: context.channel === 'stdio' ? 'stdio' : 'streamable_http', policyVersion: grantbound.policy.version(), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() };
-      if (request.method === 'initialize') return { jsonrpc: '2.0', id: request.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: options.name, version: '0.4.0' }, capabilities: { resources: { subscribe: true }, tools: {}, prompts: { listChanged: false } }, _grantbound: { session, operations: OPERATIONS } } };
-      if (request.method === 'resources/list') return { jsonrpc: '2.0', id: request.id, result: { resources: await grantbound.discover({ subject: subjectValue, purpose: context.purpose, context }) } };
-      if (request.method === 'resources/read') { const uri = String(params.uri ?? ''); const id = uri.replace(/^grantbound:\/\//, ''); return { jsonrpc: '2.0', id: request.id, result: await grantbound.read({ subject: subjectValue, resource: id, purpose: context.purpose, context }) }; }
-      if (request.method === 'resources/templates/list') {
-        const view = await grantbound.project({ subject: subjectValue, context });
-        const templates = view.resources.filter(r => r.visibility === 'inspectable' || r.visibility === 'readable' || r.visibility === 'usable').map(r => ({ uriTemplate: `grantbound://${r.ref.id}`, name: r.ref.id, schema: r.schema }));
-        return { jsonrpc: '2.0', id: request.id, result: { resourceTemplates: templates } };
-      }
-      if (request.method === 'tools/list') { const view = await grantbound.project({ subject: subjectValue, goal: String(params.goal ?? ''), context }); return { jsonrpc: '2.0', id: request.id, result: { tools: view.capabilities.map(c => ({ name: c.id, description: c.description ?? `${c.id} (${c.risk} risk)`, inputSchema: c.inputSchema, _grantbound: c })) } }; }
-      if (request.method === 'tools/call') {
-        const name = String(params.name ?? '');
-        const args = params.arguments ?? {};
-        const wireConfirmation = sanitizeMcpConfirmation(params.confirmation);
-        const confirmation = options.resolveConfirmation
-          ? await options.resolveConfirmation(request, subjectValue, wireConfirmation)
-          : wireConfirmation;
-        const idempotencyKey = typeof params.idempotencyKey === 'string' && params.idempotencyKey ? params.idempotencyKey : undefined;
-        const actionToken = typeof params.actionToken === 'string' ? params.actionToken : undefined;
-        const receipt = await grantbound.execute({ subject: subjectValue, capability: name, input: args, purpose: context.purpose, context, confirmation, idempotencyKey, actionToken, delegation: params.delegation as DelegationGrant | undefined });
-        return { jsonrpc: '2.0', id: request.id, result: { isError: receipt.status !== 'succeeded', content: [{ type: 'text', text: JSON.stringify(receipt) }] } };
-      }
-      if (request.method === 'prompts/list') {
-        const visible: Array<{ name: string; description?: string; arguments?: MCPPrompt['arguments'] }> = [];
-        for (const prompt of options.prompts ?? []) {
+  return {
+    async handle(request: MCPRequest): Promise<MCPResponse> {
+      try {
+        if (request.method === 'ping') {
+          return { jsonrpc: '2.0', id: request.id, result: {} };
+        }
+        if (request.method === 'notifications/initialized') {
+          return { jsonrpc: '2.0', id: request.id, result: {} };
+        }
+        const params = request.params ?? {};
+        const subjectValue = options.authenticate ? await options.authenticate(request) : { ...ANONYMOUS_MCP_SUBJECT, attributes: {} };
+        const clientContext = sanitizeMcpContext(params.context);
+        const context = options.resolveContext ? await options.resolveContext(request, subjectValue, clientContext) : clientContext;
+        const session: MCPSession = { id: randomUUID(), subject: subjectValue, purpose: context.purpose, transport: context.channel === 'stdio' ? 'stdio' : 'streamable_http', policyVersion: grantbound.policy.version(), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() };
+        if (request.method === 'initialize') {
+          return {
+            jsonrpc: '2.0',
+            id: request.id,
+            result: {
+              protocolVersion: '2025-06-18',
+              serverInfo: { name: options.name, version: '0.5.0' },
+              capabilities: { resources: { subscribe: true }, tools: { listChanged: true }, prompts: { listChanged: false } },
+              _grantbound: { session, operations: OPERATIONS },
+            },
+          };
+        }
+        if (request.method === 'resources/list') return { jsonrpc: '2.0', id: request.id, result: { resources: await grantbound.discover({ subject: subjectValue, purpose: context.purpose, context }) } };
+        if (request.method === 'resources/read') { const uri = String(params.uri ?? ''); const id = uri.replace(/^grantbound:\/\//, ''); return { jsonrpc: '2.0', id: request.id, result: await grantbound.read({ subject: subjectValue, resource: id, purpose: context.purpose, context }) }; }
+        if (request.method === 'resources/templates/list') {
+          const view = await grantbound.project({ subject: subjectValue, context, issueTokens: false });
+          const templates = view.resources.filter(r => r.visibility === 'inspectable' || r.visibility === 'readable' || r.visibility === 'usable').map(r => ({ uriTemplate: `grantbound://${r.ref.id}`, name: r.ref.id, schema: r.schema }));
+          return { jsonrpc: '2.0', id: request.id, result: { resourceTemplates: templates } };
+        }
+        if (request.method === 'tools/list') {
+          const view = await grantbound.project({ subject: subjectValue, goal: String(params.goal ?? ''), context });
+          const tools: Array<Record<string, unknown>> = view.capabilities.map(c => ({
+            name: c.id,
+            description: c.description ?? `${c.id} (${c.risk} risk)`,
+            inputSchema: c.inputSchema,
+            annotations: mcpAnnotationsFor(c),
+            _grantbound: { ...c, callable: true },
+          }));
+          if (options.listDiscoverableTools) {
+            const seen = new Set(view.capabilities.map(c => c.id));
+            for (const cap of grantbound.listCapabilities()) {
+              if (seen.has(cap.id)) continue;
+              if (grantbound.isDiscoverableSync(cap, subjectValue, context)) {
+                tools.push({
+                  name: cap.id,
+                  description: cap.description ?? `${cap.id} (${cap.risk} risk)`,
+                  inputSchema: cap.inputSchema,
+                  _grantbound: { id: cap.id, operation: cap.operation, risk: cap.risk, confirmation: cap.confirmation, callable: false },
+                });
+              }
+            }
+          }
+          return { jsonrpc: '2.0', id: request.id, result: { tools } };
+        }
+        if (request.method === 'tools/prepare') {
+          const name = String(params.name ?? '');
+          const args = params.arguments ?? {};
+          const prepared = await grantbound.prepare({
+            subject: subjectValue,
+            capability: name,
+            input: args,
+            purpose: context.purpose,
+            context,
+          });
+          return {
+            jsonrpc: '2.0',
+            id: request.id,
+            result: {
+              requestId: prepared.request.requestId,
+              inputHash: prepared.inputHash,
+              requiresConfirmation: prepared.requiresConfirmation,
+              preview: prepared.preview,
+              obligations: prepared.obligations,
+            },
+          };
+        }
+        if (request.method === 'tools/call') {
+          const name = String(params.name ?? '');
+          const args = params.arguments ?? {};
+          const wireConfirmation = sanitizeMcpConfirmation(params.confirmation);
+          const confirmation = options.resolveConfirmation
+            ? await options.resolveConfirmation(request, subjectValue, wireConfirmation)
+            : wireConfirmation;
+          const idempotencyKey = typeof params.idempotencyKey === 'string' && params.idempotencyKey ? params.idempotencyKey : undefined;
+          const actionToken = typeof params.actionToken === 'string' ? params.actionToken : undefined;
+          const requestId = typeof params.requestId === 'string' && params.requestId ? params.requestId : undefined;
+          const { receipt, result } = await grantbound.executeWithResult({
+            requestId,
+            subject: subjectValue,
+            capability: name,
+            input: args,
+            purpose: context.purpose,
+            context,
+            confirmation,
+            idempotencyKey,
+            actionToken,
+            delegation: params.delegation as DelegationGrant | undefined,
+          });
+          const wireReceipt = sanitizeReceiptForWire(receipt, options.exposePolicyMetadata ?? false);
+          return {
+            jsonrpc: '2.0',
+            id: request.id,
+            result: {
+              isError: receipt.status !== 'succeeded',
+              content: [{ type: 'text', text: JSON.stringify(wireReceipt) }],
+              structuredContent: {
+                receipt: wireReceipt,
+                ...(result !== undefined ? { result } : {}),
+              },
+            },
+          };
+        }
+        if (request.method === 'prompts/list') {
+          const visible: Array<{ name: string; description?: string; arguments?: MCPPrompt['arguments'] }> = [];
+          for (const prompt of options.prompts ?? []) {
+            const resId = promptResourceId(prompt.name);
+            if (resId) {
+              const d = await grantbound.authorize({ subject: subjectValue, operation: 'discover', resource: { id: resId }, purpose: context.purpose, context });
+              if (d.effect !== 'allow') continue;
+            } else if (options.requireExplicitPromptPolicy) {
+              const d = await grantbound.authorize({ subject: subjectValue, operation: 'discover', resource: { id: `prompt:${prompt.name}` }, purpose: context.purpose, context });
+              if (d.effect !== 'allow') continue;
+            } else if (!subjectValue.authenticated) {
+              continue;
+            }
+            visible.push({ name: prompt.name, description: prompt.description, arguments: prompt.arguments });
+          }
+          return { jsonrpc: '2.0', id: request.id, result: { prompts: visible } };
+        }
+        if (request.method === 'prompts/get') {
+          const promptName = String(params.name ?? '');
+          const prompt = (options.prompts ?? []).find(item => item.name === promptName);
+          if (!prompt) return { jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Prompt not found' } };
           const resId = promptResourceId(prompt.name);
           if (resId) {
-            const d = await grantbound.authorize({ subject: subjectValue, operation: 'discover', resource: { id: resId }, purpose: context.purpose, context });
-            if (d.effect !== 'allow') continue;
+            const d = await grantbound.authorize({ subject: subjectValue, operation: 'read', resource: { id: resId }, purpose: context.purpose, context });
+            if (d.effect !== 'allow') return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: `GB_NOT_AUTHORIZED:${d.reasonCode}` } };
+          } else if (options.requireExplicitPromptPolicy) {
+            const d = await grantbound.authorize({ subject: subjectValue, operation: 'read', resource: { id: `prompt:${prompt.name}` }, purpose: context.purpose, context });
+            if (d.effect !== 'allow') return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: `GB_NOT_AUTHORIZED:${d.reasonCode}` } };
           } else if (!subjectValue.authenticated) {
-            continue;
+            return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'GB_NOT_AUTHORIZED:NO_ACCOUNT' } };
           }
-          visible.push({ name: prompt.name, description: prompt.description, arguments: prompt.arguments });
+          return { jsonrpc: '2.0', id: request.id, result: await prompt.get((params.arguments as Record<string, unknown>) ?? {}, subjectValue) };
         }
-        return { jsonrpc: '2.0', id: request.id, result: { prompts: visible } };
-      }
-      if (request.method === 'prompts/get') {
-        const promptName = String(params.name ?? '');
-        const prompt = (options.prompts ?? []).find(item => item.name === promptName);
-        if (!prompt) return { jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Prompt not found' } };
-        const resId = promptResourceId(prompt.name);
-        if (resId) {
-          const d = await grantbound.authorize({ subject: subjectValue, operation: 'read', resource: { id: resId }, purpose: context.purpose, context });
-          if (d.effect !== 'allow') return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: `GB_NOT_AUTHORIZED:${d.reasonCode}` } };
-        } else if (!subjectValue.authenticated) {
-          return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'GB_NOT_AUTHORIZED:NO_ACCOUNT' } };
+        if (request.method === 'resources/subscribe') {
+          if (activeSubscriptions.size >= MAX_MCP_SUBSCRIPTIONS) {
+            return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'GB_SUBSCRIPTION_LIMIT_REACHED' } };
+          }
+          const uri = String(params.uri ?? '');
+          const resourceId = uri.replace(/^grantbound:\/\//, '');
+          const subscription = await grantbound.subscribe({ subject: subjectValue, resource: resourceId, events: (params.events as string[]) ?? ['updated'], context });
+          const subscriptionId = randomUUID();
+          activeSubscriptions.set(subscriptionId, { subjectId: subjectValue.id, resourceId, subscription });
+          subscription.on('access_removed', () => { activeSubscriptions.delete(subscriptionId); });
+          return { jsonrpc: '2.0', id: request.id, result: { subscribed: true, subscriptionId, close: typeof subscription.close === 'function' } };
         }
-        return { jsonrpc: '2.0', id: request.id, result: await prompt.get((params.arguments as Record<string, unknown>) ?? {}, subjectValue) };
-      }
-      if (request.method === 'resources/subscribe') { const uri = String(params.uri ?? ''); const subscription = await grantbound.subscribe({ subject: subjectValue, resource: uri.replace(/^grantbound:\/\//, ''), events: (params.events as string[]) ?? ['updated'], context }); return { jsonrpc: '2.0', id: request.id, result: { subscribed: true, close: typeof subscription.close === 'function' } }; }
-      return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };
-    } catch (error) { return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: sanitizeMcpError(error) } }; }
-  } };
+        if (request.method === 'resources/unsubscribe') {
+          const subscriptionId = typeof params.subscriptionId === 'string' ? params.subscriptionId : undefined;
+          const uri = typeof params.uri === 'string' ? params.uri.replace(/^grantbound:\/\//, '') : undefined;
+          let closed = 0;
+          if (subscriptionId) {
+            const entry = activeSubscriptions.get(subscriptionId);
+            if (entry && entry.subjectId === subjectValue.id) {
+              entry.subscription.close();
+              activeSubscriptions.delete(subscriptionId);
+              closed++;
+            }
+          } else if (uri) {
+            for (const [id, entry] of [...activeSubscriptions.entries()]) {
+              if (entry.subjectId === subjectValue.id && entry.resourceId === uri) {
+                entry.subscription.close();
+                activeSubscriptions.delete(id);
+                closed++;
+              }
+            }
+          }
+          return { jsonrpc: '2.0', id: request.id, result: { unsubscribed: closed > 0, closed } };
+        }
+        return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };
+      } catch (error) { return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: sanitizeMcpError(error) } }; }
+    },
+    closeAllSubscriptions(): void {
+      for (const entry of activeSubscriptions.values()) entry.subscription.close();
+      activeSubscriptions.clear();
+    },
+  };
 }

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { AuthorizedCapability, AuthorizedView, ExecutionRequest, Receipt, Subject } from './runtime.js';
 
 export interface ActionTokenClaims {
@@ -17,13 +17,30 @@ export interface ActionTokenService {
   revoke(token: string): void;
 }
 
+const MAX_MEMORY_ACTION_TOKENS = 4096;
+
 export class MemoryActionTokenService implements ActionTokenService {
   private readonly tokens = new Map<string, ActionTokenClaims>();
+
+  private prune(nowMs: number): void {
+    if (this.tokens.size < 512) return;
+    for (const [k, v] of this.tokens) {
+      const exp = Date.parse(v.expiresAt);
+      if (!Number.isFinite(exp) || exp <= nowMs) this.tokens.delete(k);
+    }
+  }
+
   issue(input: Omit<ActionTokenClaims, 'token'>): string {
-    const token = `gb_at_${randomUUID().replaceAll('-', '')}`;
+    this.prune(Date.now());
+    const token = `gb_at_${randomBytes(24).toString('base64url')}`;
+    if (this.tokens.size >= MAX_MEMORY_ACTION_TOKENS) {
+      const oldest = this.tokens.keys().next().value;
+      if (oldest !== undefined) this.tokens.delete(oldest);
+    }
     this.tokens.set(token, { ...input, token });
     return token;
   }
+
   verify(token: string, expected: { capabilityId: string; subjectId: string; audience: string; policyVersion: string }): ActionTokenClaims {
     const claims = this.tokens.get(token);
     const expMs = claims ? Date.parse(claims.expiresAt) : Number.NaN;
@@ -31,6 +48,7 @@ export class MemoryActionTokenService implements ActionTokenService {
     if (claims.capabilityId !== expected.capabilityId || claims.subjectId !== expected.subjectId || claims.audience !== expected.audience || claims.policyVersion !== expected.policyVersion) throw new Error('INVALID_ACTION_TOKEN');
     return claims;
   }
+
   revoke(token: string): void { this.tokens.delete(token); }
 }
 

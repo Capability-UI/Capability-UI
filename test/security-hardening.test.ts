@@ -253,7 +253,7 @@ test('negative budgetUnits is rejected and CONFIRMATION_REQUIRED does not burn r
   const rUnconfirmed = await gb.execute({ subject: user, capability: 'api.call', input: {}, context: {} });
   assert.equal(rUnconfirmed.decision.reasonCode, 'CONFIRMATION_REQUIRED');
 
-  const hash = gb.confirmationHash('api.call', {});
+  const hash = gb.confirmationHash('api.call', {}, undefined, { subjectId: user.id });
   // Negative budgetUnits denied
   const rNeg = await gb.execute({
     subject: user, capability: 'api.call', input: {},
@@ -687,7 +687,7 @@ test('GB-H4: custom dual-control approverPolicy applies to human users', async (
   }));
   gb.policy.allow({ id: 'alice-rotate', principal: { id: alice.id }, operation: 'execute', resource: { id: 'vault.rotate' }, priority: 10 });
 
-  const hash = gb.confirmationHash('vault.rotate', {});
+  const hash = gb.confirmationHash('vault.rotate', {}, undefined, { subjectId: alice.id });
   const selfConfirm = await gb.execute({
     subject: alice, capability: 'vault.rotate', input: {},
     confirmation: { inputHash: hash, confirmedBy: alice.id }, context: {},

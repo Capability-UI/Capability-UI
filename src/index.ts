@@ -5,3 +5,4 @@ export * from './protocol.js';
 export * from './components.js';
 export * from './mcp-client.js';
 export * from './cli.js';
+export * from './webmcp.js';

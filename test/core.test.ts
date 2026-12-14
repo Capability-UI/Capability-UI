@@ -476,7 +476,7 @@ test('confirmation hashes are HMAC when a host key is configured', async () => {
   grantbound.policy.allow({ id: 'mail', principal: { id: john.id }, operation: 'execute', resource: { id: 'mail.send' }, priority: 10 });
   const input = { to: ['a@example.com'], body: 'Hi' };
   const prepared = await grantbound.prepare({ subject: john, capability: 'mail.send', input, context: {} });
-  const bound = canonicalConfirmationHash({ capability: 'mail.send', operation: 'execute', input, policyVersion: grantbound.policy.version() }, 'host-secret');
+  const bound = canonicalConfirmationHash({ capability: 'mail.send', operation: 'execute', input, policyVersion: grantbound.policy.version(), subjectId: john.id }, 'host-secret');
   assert.equal(prepared.inputHash, bound);
   assert.notEqual(prepared.inputHash, canonicalInputHash(input, 'host-secret'));
   const denied = await grantbound.execute({
