@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { operationFromCapabilityId, receiptReferencesResource, type DelegationGrant, type Policy, type Receipt, type Resource, type Subject } from './runtime.js';
+import { operationFromCapabilityId, receiptReferencesResource, subject, type DelegationGrant, type Policy, type Receipt, type Resource, type Subject } from './runtime.js';
 
 export interface SqlClient {
   query<T = unknown>(sql: string, values?: readonly unknown[]): Promise<{ rows: T[] }>;
@@ -23,6 +23,12 @@ function subjectRowFromActor(actor: Receipt['actor']): { id: string; type: strin
   return { id: actor.id, type: actor.type, authenticated: true };
 }
 
+function toIsoTimestamp(value: string, field: string): string {
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) throw new Error(`GB_INVALID_TIMESTAMP:${field}`);
+  return new Date(ms).toISOString();
+}
+
 export interface GrantboundPersistence {
   policyVersion(): Promise<string>;
   resources(): Promise<Resource[]>;
@@ -38,7 +44,7 @@ export interface GrantboundPersistence {
   revokeGrant(grantId: string): Promise<void>;
   savePreparedAction(action: { requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string }): Promise<void>;
   preparedAction(requestId: string): Promise<{ requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string; consumedAt?: string } | undefined>;
-  consumePreparedAction?(requestId: string): Promise<void>;
+  consumePreparedAction?(requestId: string): Promise<boolean | void>;
 }
 
 export const GRANTBOUND_POSTGRES_SCHEMA = /* sql */ `
@@ -220,15 +226,15 @@ export class PostgresPersistence implements GrantboundPersistence {
   async appendDelegation(grant: DelegationGrant): Promise<void> {
     await this.db.query(
       'insert into gb_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at, parent_grant_id, max_depth) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$9,$10)',
-      [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, grant.expiresAt, grant.parentGrantId ?? null, grant.maxDepth ?? 0],
+      [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, toIsoTimestamp(grant.expiresAt, 'grant.expiresAt'), grant.parentGrantId ?? null, grant.maxDepth ?? 0],
     );
   }
   async delegations(subjectId?: string): Promise<DelegationGrant[]> {
     const result = await this.db.query<any>('select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at, parent_grant_id, max_depth from gb_delegation_grants where revoked_at is null and expires_at > now() and ($1::text is null or to_subject_id = $1)', [subjectId ?? null]);
     return result.rows.map(row => ({
       id: row.id,
-      from: { id: row.from_subject_id, type: row.from_subject_id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} },
-      to: { id: row.to_subject_id, type: row.to_subject_id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} },
+      from: subject(row.from_subject_id),
+      to: subject(row.to_subject_id),
       capability: row.capability_id,
       operations: row.operations,
       scope: row.scope ?? undefined,
@@ -239,15 +245,32 @@ export class PostgresPersistence implements GrantboundPersistence {
     }));
   }
   async revokeGrant(grantId: string): Promise<void> { await this.db.query('update gb_delegation_grants set revoked_at = now() where id = $1 and revoked_at is null', [grantId]); }
-  async savePreparedAction(action: { requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string }): Promise<void> { await this.db.query('insert into gb_prepared_actions (request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8) on conflict (request_id) do update set input_hash=$4,input_json=$5::jsonb,decision=$6::jsonb,policy_version=$7,expires_at=$8', [action.requestId, action.subjectId, action.capabilityId, action.inputHash, JSON.stringify(action.input), JSON.stringify(action.decision), action.policyVersion, action.expiresAt ?? null]); }
-  async preparedAction(requestId: string) { const result = await this.db.query<any>('select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from gb_prepared_actions where request_id = $1', [requestId]); const row = result.rows[0]; return row ? { requestId: row.request_id, subjectId: row.subject_id, capabilityId: row.capability_id, inputHash: row.input_hash, input: row.input_json, decision: row.decision, policyVersion: row.policy_version, expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : undefined, consumedAt: row.consumed_at ? new Date(row.consumed_at).toISOString() : undefined } : undefined; }
+  async savePreparedAction(action: { requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string }): Promise<void> {
+    const expiresAt = action.expiresAt ? toIsoTimestamp(action.expiresAt, 'preparedAction.expiresAt') : null;
+    await this.db.query('insert into gb_prepared_actions (request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at) values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8) on conflict (request_id) do update set input_hash=$4,input_json=$5::jsonb,decision=$6::jsonb,policy_version=$7,expires_at=$8', [action.requestId, action.subjectId, action.capabilityId, action.inputHash, JSON.stringify(action.input), JSON.stringify(action.decision), action.policyVersion, expiresAt]);
+  }
+  async preparedAction(requestId: string) {
+    const result = await this.db.query<any>('select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from gb_prepared_actions where request_id = $1 and (expires_at is null or expires_at > now())', [requestId]);
+    const row = result.rows[0];
+    return row ? { requestId: row.request_id, subjectId: row.subject_id, capabilityId: row.capability_id, inputHash: row.input_hash, input: row.input_json, decision: row.decision, policyVersion: row.policy_version, expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : undefined, consumedAt: row.consumed_at ? new Date(row.consumed_at).toISOString() : undefined } : undefined;
+  }
+  async consumePreparedAction(requestId: string): Promise<boolean> {
+    const result = await this.db.query<{ request_id: string }>(
+      'update gb_prepared_actions set consumed_at = now() where request_id = $1 and consumed_at is null returning request_id',
+      [requestId],
+    );
+    return result.rows.length > 0;
+  }
 
   async scrubReceiptsForResource(resourceId: string): Promise<number> {
     const rows = await this.receipts();
     let count = 0;
     for (const receipt of rows) {
       if (!receiptReferencesResource(receipt, resourceId)) continue;
-      await this.db.query('update gb_receipts set result_summary = null, input_hash = null where id = $1', [receipt.id]);
+      await this.db.query(
+        'update gb_receipts set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, taint = null, reversible_by = null where id = $1',
+        [receipt.id],
+      );
       count++;
     }
     return count;
@@ -371,6 +394,18 @@ function parseJson(text: unknown): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
 }
 
+function parseJsonStrict(text: unknown, field: string): unknown {
+  if (typeof text !== 'string') {
+    if (text === null || text === undefined) throw new Error(`GB_CORRUPT_PERSISTENCE_JSON:${field}`);
+    return text;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`GB_CORRUPT_PERSISTENCE_JSON:${field}`);
+  }
+}
+
 function parseNullableJson(text: unknown): unknown {
   const value = parseJson(text);
   return value === null ? undefined : value;
@@ -400,7 +435,7 @@ export function openNodeSqlite(location = ':memory:'): NodeSqliteHandle {
         return value;
       }) as Array<null | number | bigint | string | Uint8Array>;
       const statement = db.prepare(sql);
-      if (/^\s*(select|pragma|with)/i.test(sql)) {
+      if (/^\s*(select|pragma|with)\b|\breturning\b/i.test(sql)) {
         return { rows: statement.all(...params) as T[] };
       }
       statement.run(...params);
@@ -523,7 +558,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
 
   async resources(): Promise<Resource[]> {
     const result = await this.db.query<any>('select id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata from gb_resources where active = 1 order by id');
-    return result.rows.map(row => ({ id: row.id, type: row.resource_type, version: row.version, sensitivity: row.sensitivity, schema: parseJson(row.schema_json) as Resource['schema'], owner: row.owner_subject_id ?? undefined, metadata: parseJson(row.metadata) as Resource['metadata'] }));
+    return result.rows.map(row => ({ id: row.id, type: row.resource_type, version: row.version, sensitivity: row.sensitivity, schema: parseJsonStrict(row.schema_json, 'resource.schema_json') as Resource['schema'], owner: row.owner_subject_id ?? undefined, metadata: row.metadata ? (parseJsonStrict(row.metadata, 'resource.metadata') as Resource['metadata']) : undefined }));
   }
 
   async saveResource(resource: Resource): Promise<void> {
@@ -549,22 +584,30 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
     return result.rows.map(row => ({
       id: row.policy_key,
       effect: row.effect,
-      principal: parseJson(row.principal) as Policy['principal'],
-      operation: parseJson(row.operation) as Policy['operation'],
+      principal: parseJsonStrict(row.principal, 'policy.principal') as Policy['principal'],
+      operation: parseJsonStrict(row.operation, 'policy.operation') as Policy['operation'],
       resource: { id: row.resource_id },
-      scope: row.scope ? (parseJson(row.scope) as Policy['scope']) : undefined,
-      conditions: (row.conditions ? parseJson(row.conditions) : []) as Policy['conditions'],
-      obligations: (row.obligations ? parseJson(row.obligations) : []) as Policy['obligations'],
+      scope: row.scope !== null && row.scope !== undefined ? (parseJsonStrict(row.scope, 'policy.scope') as Policy['scope']) : undefined,
+      conditions: (row.conditions !== null && row.conditions !== undefined ? parseJsonStrict(row.conditions, 'policy.conditions') : []) as Policy['conditions'],
+      obligations: (row.obligations !== null && row.obligations !== undefined ? parseJsonStrict(row.obligations, 'policy.obligations') : []) as Policy['obligations'],
       priority: Number(row.priority),
-      expiresAt: row.expires_at ?? undefined,
+      expiresAt: row.expires_at ? toIsoTimestamp(row.expires_at, 'policy.expires_at') : undefined,
       validDuring: (row.valid_during_starts_at || row.valid_during_ends_at)
-        ? { startsAt: row.valid_during_starts_at ?? undefined, endsAt: row.valid_during_ends_at ?? undefined }
+        ? {
+            startsAt: row.valid_during_starts_at ? toIsoTimestamp(row.valid_during_starts_at, 'policy.valid_during_starts_at') : undefined,
+            endsAt: row.valid_during_ends_at ? toIsoTimestamp(row.valid_during_ends_at, 'policy.valid_during_ends_at') : undefined,
+          }
         : undefined,
     }));
   }
 
   async savePolicy(policy: Policy): Promise<void> {
-    const serializableConditions = (policy.conditions ?? []).filter(c => typeof c !== 'function');
+    if ((policy.conditions ?? []).some(c => typeof c === 'function')) {
+      throw new Error('GB_UNSERIALIZABLE_POLICY_CONDITION: Function conditions cannot be persisted; use declarative conditions');
+    }
+    const expiresAt = policy.expiresAt ? toIsoTimestamp(policy.expiresAt, 'policy.expiresAt') : null;
+    const startsAt = policy.validDuring?.startsAt ? toIsoTimestamp(policy.validDuring.startsAt, 'policy.validDuring.startsAt') : null;
+    const endsAt = policy.validDuring?.endsAt ? toIsoTimestamp(policy.validDuring.endsAt, 'policy.validDuring.endsAt') : null;
     await this.db.query(
       `insert into gb_policies (id, policy_key, effect, principal, operation, resource_id, scope, conditions, obligations, priority, expires_at, valid_during_starts_at, valid_during_ends_at, active, updated_at)
        values (?,?,?,?,?,?,?,?,?,?,?,?,?,1,datetime('now'))
@@ -590,12 +633,12 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
         JSON.stringify(policy.operation),
         policy.resource.id,
         policy.scope ? JSON.stringify(policy.scope) : null,
-        JSON.stringify(serializableConditions),
+        JSON.stringify(policy.conditions ?? []),
         JSON.stringify(policy.obligations ?? []),
         policy.priority,
-        policy.expiresAt ?? null,
-        policy.validDuring?.startsAt ?? null,
-        policy.validDuring?.endsAt ?? null,
+        expiresAt,
+        startsAt,
+        endsAt,
       ],
     );
     await this.db.query('update gb_policy_revisions set version = version + 1, updated_at = datetime(\'now\') where singleton = 1');
@@ -608,6 +651,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
 
   async appendReceipt(receipt: Receipt): Promise<void> {
     const actor = subjectRowFromActor(receipt.actor);
+    const createdAt = toIsoTimestamp(receipt.createdAt, 'receipt.createdAt');
     await inSqlTransaction(this.db, async () => {
       await this.db.query(
         'insert into gb_subjects (id, subject_type, authenticated, attributes) values (?,?,?,?) on conflict(id) do nothing',
@@ -632,7 +676,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
           JSON.stringify(receipt.decision),
           JSON.stringify(receipt.resultSummary ?? null),
           receipt.reversibleBy ?? null,
-          receipt.createdAt,
+          createdAt,
         ],
       );
     });
@@ -658,7 +702,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
       operation: row.operation ?? undefined,
       resourceRefs: parseNullableJson(row.resource_refs) as Receipt['resourceRefs'],
       inputHash: row.input_hash ?? undefined,
-      decision: parseJson(row.decision) as Receipt['decision'],
+      decision: parseJsonStrict(row.decision, 'receipt.decision') as Receipt['decision'],
       resultSummary: parseNullableJson(row.result_summary),
       reversibleBy: row.reversible_by ?? undefined,
       createdAt: row.created_at,
@@ -668,7 +712,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
   async appendDelegation(grant: DelegationGrant): Promise<void> {
     await this.db.query(
       'insert into gb_delegation_grants (id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at, parent_grant_id, max_depth) values (?,?,?,?,?,?,?,?,?,?)',
-      [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, grant.expiresAt, grant.parentGrantId ?? null, grant.maxDepth ?? 0],
+      [grant.id, grant.from.id, grant.to.id, grant.capability, JSON.stringify(grant.operations), JSON.stringify(grant.scope ?? null), grant.purpose ?? null, toIsoTimestamp(grant.expiresAt, 'grant.expiresAt'), grant.parentGrantId ?? null, grant.maxDepth ?? 0],
     );
   }
 
@@ -680,13 +724,13 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
     const result = await this.db.query<any>(`select id, from_subject_id, to_subject_id, capability_id, operations, scope, purpose, expires_at, parent_grant_id, max_depth from gb_delegation_grants where ${clauses.join(' and ')}`, params);
     return result.rows.map(row => ({
       id: row.id,
-      from: { id: row.from_subject_id, type: row.from_subject_id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} },
-      to: { id: row.to_subject_id, type: row.to_subject_id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} },
+      from: subject(row.from_subject_id),
+      to: subject(row.to_subject_id),
       capability: row.capability_id,
-      operations: parseJson(row.operations) as DelegationGrant['operations'],
-      scope: row.scope ? (parseJson(row.scope) as DelegationGrant['scope']) : undefined,
+      operations: parseJsonStrict(row.operations, 'delegation.operations') as DelegationGrant['operations'],
+      scope: row.scope !== null && row.scope !== undefined ? (parseJsonStrict(row.scope, 'delegation.scope') as DelegationGrant['scope']) : undefined,
       purpose: row.purpose ?? undefined,
-      expiresAt: row.expires_at,
+      expiresAt: toIsoTimestamp(row.expires_at, 'delegation.expires_at'),
       parentGrantId: row.parent_grant_id ?? undefined,
       maxDepth: row.max_depth !== undefined && row.max_depth !== null ? Number(row.max_depth) : 0,
     }));
@@ -697,20 +741,28 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
   }
 
   async savePreparedAction(action: { requestId: string; subjectId: string; capabilityId: string; inputHash: string; input: unknown; decision: unknown; policyVersion: string; expiresAt?: string }): Promise<void> {
+    const expiresAt = action.expiresAt ? toIsoTimestamp(action.expiresAt, 'preparedAction.expiresAt') : null;
     await this.db.query(
       'insert into gb_prepared_actions (request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at) values (?,?,?,?,?,?,?,?) on conflict(request_id) do update set input_hash=excluded.input_hash, input_json=excluded.input_json, decision=excluded.decision, policy_version=excluded.policy_version, expires_at=excluded.expires_at',
-      [action.requestId, action.subjectId, action.capabilityId, action.inputHash, JSON.stringify(action.input), JSON.stringify(action.decision), action.policyVersion, action.expiresAt ?? null],
+      [action.requestId, action.subjectId, action.capabilityId, action.inputHash, JSON.stringify(action.input), JSON.stringify(action.decision), action.policyVersion, expiresAt],
     );
   }
 
   async preparedAction(requestId: string) {
-    const result = await this.db.query<any>('select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from gb_prepared_actions where request_id = ?', [requestId]);
+    const result = await this.db.query<any>(
+      'select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from gb_prepared_actions where request_id = ? and (expires_at is null or expires_at > ?)',
+      [requestId, new Date().toISOString()],
+    );
     const row = result.rows[0];
     return row ? { requestId: row.request_id, subjectId: row.subject_id, capabilityId: row.capability_id, inputHash: row.input_hash, input: parseJson(row.input_json), decision: parseJson(row.decision), policyVersion: row.policy_version, expiresAt: row.expires_at ?? undefined, consumedAt: row.consumed_at ?? undefined } : undefined;
   }
 
-  async consumePreparedAction(requestId: string): Promise<void> {
-    await this.db.query('update gb_prepared_actions set consumed_at = ? where request_id = ? and consumed_at is null', [new Date().toISOString(), requestId]);
+  async consumePreparedAction(requestId: string): Promise<boolean> {
+    const result = await this.db.query<{ request_id: string }>(
+      'update gb_prepared_actions set consumed_at = ? where request_id = ? and consumed_at is null returning request_id',
+      [new Date().toISOString(), requestId],
+    );
+    return result.rows.length > 0;
   }
 
   async scrubReceiptsForResource(resourceId: string): Promise<number> {
@@ -718,7 +770,10 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
     let count = 0;
     for (const receipt of rows) {
       if (!receiptReferencesResource(receipt, resourceId)) continue;
-      await this.db.query('update gb_receipts set result_summary = null, input_hash = null where id = ?', [receipt.id]);
+      await this.db.query(
+        'update gb_receipts set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, taint = null, reversible_by = null where id = ?',
+        [receipt.id],
+      );
       count++;
     }
     return count;

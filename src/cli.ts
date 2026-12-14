@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { createMCPServer, type Grantbound, type Confirmation, type MCPPrompt, type MCPRequest, type MCPResponse, type Subject } from './runtime.js';
+import { createMCPServer, subject, type Grantbound, type Confirmation, type MCPPrompt, type MCPRequest, type MCPResponse, type Subject } from './runtime.js';
 
 export interface GrantboundCliHost {
   grantbound: Grantbound;
@@ -181,8 +181,11 @@ export async function runGrantboundCli(options: GrantboundCliOptions): Promise<G
       grantbound: host.grantbound,
       name: host.name ?? options.name ?? 'grantbound-cli',
       authenticate: host.authenticate ?? options.authenticate ?? (incoming => {
-        const id = String(incoming.params?.subjectId ?? 'user:anonymous');
-        return { id, type: id.startsWith('agent:') ? 'agent' : 'user', authenticated: true, attributes: {} };
+        const rawId = incoming.params?.subjectId;
+        if (typeof rawId !== 'string' || !rawId.trim()) {
+          return subject('anonymous', {}, false);
+        }
+        return subject(rawId.trim(), {}, true);
       }),
       prompts: host.prompts ?? options.prompts,
     });

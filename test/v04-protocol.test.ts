@@ -296,7 +296,7 @@ test('SqliteGrantboundPersistence saves/hydrates declarative policies and mountM
     handler: async () => ({ issues: [1, 2] }),
   }));
   remoteCup.policy.allow({ id: 'svc-allow', principal: { id: 'service:mcp' }, operation: ['discover', 'execute'], resource: { id: 'issues.list' }, priority: 10 });
-  const server = createMCPServer({ grantbound: remoteCup, name: 'github-mock' });
+  const server = createMCPServer({ grantbound: remoteCup, name: 'github-mock', authenticate: () => subject('service:mcp') });
   const client = new MCPClient({ send: req => server.handle(req) });
 
   const mounted = await mountMCPAsync(grantbound, client, { namespace: 'github', defaultConfirmation: 'none' });

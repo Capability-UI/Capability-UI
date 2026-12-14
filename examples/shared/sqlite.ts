@@ -100,10 +100,18 @@ export class ExampleSqlite {
 
   query(sql: string): { columns: string[]; rows: unknown[][] } {
     const statementSql = assertReadOnlySql(sql);
-    const result = this.db.exec(statementSql);
-    const first = result[0];
-    if (!first) return { columns: [], rows: [] };
-    return { columns: first.columns, rows: first.values };
+    const MAX_ROWS = 500;
+    const statement = this.db.prepare(statementSql);
+    try {
+      const columns = statement.getColumnNames();
+      const rows: unknown[][] = [];
+      while (rows.length < MAX_ROWS && statement.step()) {
+        rows.push(statement.get());
+      }
+      return { columns, rows };
+    } finally {
+      statement.free();
+    }
   }
 }
 
@@ -115,6 +123,8 @@ interface SqlJsDatabase {
   prepare(sql: string): {
     bind(params: SqlParams): void;
     step(): boolean;
+    get(): unknown[];
+    getColumnNames(): string[];
     getAsObject(): Record<string, unknown>;
     free(): void;
   };

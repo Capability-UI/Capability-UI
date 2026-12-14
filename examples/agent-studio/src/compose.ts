@@ -62,8 +62,14 @@ function canExecute(view: AuthorizedView, capabilityId: string): boolean {
 }
 
 function visibleColumns(view: AuthorizedView, resourceId: string, requested: string[]): string[] | undefined {
+  const allowed = resourceId === 'inventory.orders'
+    ? ORDER_COLUMNS
+    : resourceId === 'inventory.products'
+      ? PRODUCT_COLUMNS
+      : [];
+  const allowedSet = new Set(allowed);
   const unread = unreadFields(view, resourceId);
-  const columns = requested.filter(column => !unread.has(column));
+  const columns = requested.filter(column => typeof column === 'string' && allowedSet.has(column) && !unread.has(column));
   return columns.length ? columns : undefined;
 }
 
@@ -152,14 +158,20 @@ function constrainSurface(view: AuthorizedView, surface: UiSurface): UiSurface |
       if (!surface.resourceId || !readableResource(view, surface.resourceId)) return undefined;
       return {
         ...surface,
-        columns: visibleColumns(view, surface.resourceId, surface.columns ?? (
+        columns: visibleColumns(view, surface.resourceId, Array.isArray(surface.columns) ? surface.columns : (
           surface.resourceId === 'inventory.orders' ? ORDER_COLUMNS : PRODUCT_COLUMNS
         )),
       };
     }
-    case 'cards':
+    case 'cards': {
       if (!surface.resourceId || !readableResource(view, surface.resourceId)) return undefined;
-      return surface;
+      return {
+        ...surface,
+        columns: Array.isArray(surface.columns)
+          ? visibleColumns(view, surface.resourceId, surface.columns)
+          : undefined,
+      };
+    }
     case 'stat':
       if (!surface.resourceId || !readableResource(view, surface.resourceId)) return undefined;
       return surface;

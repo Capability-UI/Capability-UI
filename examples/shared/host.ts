@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -24,11 +25,112 @@ const MIME: Record<string, string> = {
 
 const SHARED_PUBLIC = fileURLToPath(new URL('./public/', import.meta.url));
 
-function json(res: ServerResponse, status: number, body: unknown): void {
+const SECURITY_HEADERS: Record<string, string> = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+};
+
+const PYTHON_ENV_ALLOWLIST = [
+  'PATH',
+  'HOME',
+  'LANG',
+  'LC_ALL',
+  'PYTHONPATH',
+  'VIRTUAL_ENV',
+  'SSL_CERT_FILE',
+  'REQUESTS_CA_BUNDLE',
+  'OPENAI_API_KEY',
+  'OPENAI_BASE_URL',
+  'OPENAI_MODEL',
+] as const;
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function isAllowedCorsOrigin(reqOrigin: string | undefined, serverOrigin: string): string | undefined {
+  if (!reqOrigin) return undefined;
+  if (reqOrigin === serverOrigin) return reqOrigin;
+  try {
+    const parsed = new URL(reqOrigin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') {
+      return parsed.origin;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function corsHeaders(req: IncomingMessage, serverOrigin: string): Record<string, string> {
+  const allowed = isAllowedCorsOrigin(req.headers.origin, serverOrigin);
+  return allowed ? { 'access-control-allow-origin': allowed, vary: 'Origin' } : {};
+}
+
+function isForbiddenRemoteHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) return true;
+  if (host === 'localhost' || host === 'metadata.google.internal' || host === 'metadata') return true;
+  if (host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  const ipVersion = isIP(host);
+  if (ipVersion === 4) {
+    const parts = host.split('.').map(Number);
+    const [a = 0, b = 0] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+  } else if (ipVersion === 6) {
+    if (host === '::' || host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:') || host.startsWith('::ffff:')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateRemoteBaseUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid custom OpenAI baseUrl');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Custom OpenAI baseUrl must use https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Custom OpenAI baseUrl must not include credentials');
+  }
+  if (isForbiddenRemoteHost(parsed.hostname)) {
+    throw new Error('Custom OpenAI baseUrl host is not allowed');
+  }
+  return parsed.toString();
+}
+
+function buildPythonEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of PYTHON_ENV_ALLOWLIST) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  return { ...env, ...extra };
+}
+
+function json(res: ServerResponse, status: number, body: unknown, req?: IncomingMessage, serverOrigin = ''): void {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
-    'access-control-allow-origin': '*',
+    ...SECURITY_HEADERS,
+    ...(req ? corsHeaders(req, serverOrigin) : {}),
   });
   res.end(JSON.stringify(body));
 }
@@ -77,12 +179,22 @@ function contextFrom(query: URLSearchParams, extra: Record<string, unknown> = {}
 }
 
 function safeFile(root: string, pathname: string): string | undefined {
+  if (!existsSync(root)) return undefined;
+  const realRoot = realpathSync(root);
   const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\//, '');
-  const resolved = resolve(root, relative);
-  const normalizedRoot = resolve(root) + sep;
-  if (!resolved.startsWith(normalizedRoot) && resolved !== resolve(root)) return undefined;
-  if (!existsSync(resolved) || !statSync(resolved).isFile()) return undefined;
-  return resolved;
+  const resolved = resolve(realRoot, relative);
+  const normalizedRoot = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+  if (!resolved.startsWith(normalizedRoot) && resolved !== realRoot) return undefined;
+  if (!existsSync(resolved)) return undefined;
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(resolved);
+  } catch {
+    return undefined;
+  }
+  if (!realTarget.startsWith(normalizedRoot) && realTarget !== realRoot) return undefined;
+  if (!statSync(realTarget).isFile()) return undefined;
+  return realTarget;
 }
 
 function normalizeBasePath(basePath?: string): string {
@@ -103,14 +215,15 @@ function innerPath(pathname: string, basePath: string): string | undefined {
 function serveFile(res: ServerResponse, file: string, basePath = ''): void {
   const type = MIME[extname(file)] ?? 'application/octet-stream';
   if (extname(file) === '.html') {
-    const href = basePath ? `${basePath}/` : '/';
+    const safeHref = escapeHtmlAttr(basePath ? `${basePath}/` : '/');
+    const safeBase = escapeHtmlAttr(basePath);
     const html = readFileSync(file, 'utf8')
-      .replace('<head>', `<head>\n    <base href="${href}" />\n    <meta name="grantbound-base" content="${basePath}" />`);
-    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+      .replace('<head>', `<head>\n    <base href="${safeHref}" />\n    <meta name="grantbound-base" content="${safeBase}" />`);
+    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', ...SECURITY_HEADERS });
     res.end(html);
     return;
   }
-  res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+  res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', ...SECURITY_HEADERS });
   createReadStream(file).pipe(res);
 }
 
@@ -165,8 +278,13 @@ class AgentBridge {
   }
 
   private onLine(line: string): void {
-    const message = JSON.parse(line) as { id?: number; error?: string; result?: unknown };
-    if (typeof message.id !== 'number') return;
+    let message: { id?: number; error?: string; result?: unknown };
+    try {
+      message = JSON.parse(line) as { id?: number; error?: string; result?: unknown };
+    } catch {
+      return;
+    }
+    if (!message || typeof message !== 'object' || typeof message.id !== 'number') return;
     const waiter = this.pending.get(message.id);
     if (!waiter) return;
     this.pending.delete(message.id);
@@ -208,23 +326,22 @@ export function createExampleDispatcher(
     ?? process.env.PYTHON
     ?? (process.platform === 'win32' ? 'python' : 'python3');
   const agent = app.pythonAgent
-    ? new AgentBridge(app.pythonAgent.script, {
-      ...process.env,
+    ? new AgentBridge(app.pythonAgent.script, buildPythonEnv({
       CUP_MCP_URL: `${origin}${basePath}/mcp`,
       CUP_EXAMPLE: app.name,
-    }, pythonBin)
+    }), pythonBin)
     : undefined;
 
   return async (req, res) => {
     if (!req.url) {
-      json(res, 400, { error: 'Missing URL' });
+      json(res, 400, { error: 'Missing URL' }, req, origin);
       return true;
     }
     const url = new URL(req.url, origin);
     const pathname = innerPath(url.pathname, basePath);
     if (pathname === undefined) return false;
     if (basePath && url.pathname === basePath) {
-      res.writeHead(308, { location: `${basePath}/` });
+      res.writeHead(308, { location: `${basePath}/`, ...SECURITY_HEADERS });
       res.end();
       return true;
     }
@@ -232,7 +349,8 @@ export function createExampleDispatcher(
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
-        'access-control-allow-origin': '*',
+        ...SECURITY_HEADERS,
+        ...corsHeaders(req, origin),
         'access-control-allow-methods': 'GET,POST,OPTIONS',
         'access-control-allow-headers': 'content-type',
       });
@@ -249,7 +367,7 @@ export function createExampleDispatcher(
           mcp: `${origin}${basePath}/mcp`,
           stdio: 'pass --stdio to this process',
           policyVersion: app.grantbound.policy.version(),
-        });
+        }, req, origin);
         return true;
       }
 
@@ -274,7 +392,7 @@ export function createExampleDispatcher(
             baseUrl: process.env.OPENAI_BASE_URL ?? '',
             model: process.env.OPENAI_MODEL ?? 'gpt-4.1-mini',
           },
-        });
+        }, req, origin);
         return true;
       }
 
@@ -285,7 +403,7 @@ export function createExampleDispatcher(
           goal: url.searchParams.get('goal') ?? app.title,
           context: contextFrom(url.searchParams),
         });
-        json(res, 200, view);
+        json(res, 200, view, req, origin);
         return true;
       }
 
@@ -293,7 +411,7 @@ export function createExampleDispatcher(
         const subject = subjectById(app, url.searchParams.get('subject'));
         const resource = url.searchParams.get('resource');
         if (!resource) {
-          json(res, 400, { error: 'resource is required' });
+          json(res, 400, { error: 'resource is required' }, req, origin);
           return true;
         }
         const result = await app.grantbound.read({
@@ -302,38 +420,43 @@ export function createExampleDispatcher(
           purpose: url.searchParams.get('purpose') ?? 'example',
           context: contextFrom(url.searchParams),
         });
-        json(res, 200, result);
+        json(res, 200, result, req, origin);
         return true;
       }
 
       if (req.method === 'GET' && url.pathname === '/api/receipts') {
-        json(res, 200, { receipts: app.grantbound.receipts.all().slice(-40).reverse() });
+        json(res, 200, { receipts: app.grantbound.receipts.all().slice(-40).reverse() }, req, origin);
         return true;
       }
 
       if (req.method === 'GET' && url.pathname === '/api/events') {
         const resource = url.searchParams.get('resource') ?? app.eventResources?.[0];
         if (!resource) {
-          json(res, 400, { error: 'No event resource' });
+          json(res, 400, { error: 'No event resource' }, req, origin);
           return true;
         }
         const subject = subjectById(app, url.searchParams.get('subject'));
-        res.writeHead(200, {
-          'content-type': 'text/event-stream',
-          'cache-control': 'no-store',
-          connection: 'keep-alive',
-          'access-control-allow-origin': '*',
-        });
+        // Authorize and create subscription BEFORE writing HTTP 200 SSE headers
         const subscription = await app.grantbound.subscribe({
           subject,
           resource,
           events: ['updated'],
           context: contextFrom(url.searchParams),
         });
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-store',
+          connection: 'keep-alive',
+          ...SECURITY_HEADERS,
+          ...corsHeaders(req, origin),
+        });
         const send = (event: unknown) => {
           res.write(`data: ${JSON.stringify(event)}\n\n`);
         };
         subscription.on('event', send);
+        subscription.on('access_removed', () => {
+          res.end();
+        });
         req.on('close', () => subscription.close());
         return true;
       }
@@ -347,12 +470,12 @@ export function createExampleDispatcher(
         if (request.method === 'tools/call' && confirmation?.confirmedBy && !confirmation.inputHash) {
           params.confirmation = {
             confirmedBy: confirmation.confirmedBy,
-            inputHash: canonicalInputHash(params.arguments ?? {}),
+            inputHash: app.grantbound.confirmationHash(String(params.name ?? ''), params.arguments ?? {}),
           };
           request.params = params;
         }
         const response = await mcp.handle(request);
-        json(res, 200, response);
+        json(res, 200, response, req, origin);
         return true;
       }
 
@@ -371,7 +494,7 @@ export function createExampleDispatcher(
           purpose: body.purpose ?? 'example',
           context: { purpose: body.purpose ?? 'example', channel: 'web' },
         });
-        json(res, 200, prepared);
+        json(res, 200, prepared, req, origin);
         return true;
       }
 
@@ -402,22 +525,22 @@ export function createExampleDispatcher(
             : { inputHash: prepared.inputHash, confirmedBy: subject.id },
           idempotencyKey: body.idempotencyKey,
         });
-        json(res, 200, { receipt, inputHash: prepared.inputHash, canonicalHash: canonicalInputHash(body.input) });
+        json(res, 200, { receipt, inputHash: prepared.inputHash, canonicalHash: canonicalInputHash(body.input) }, req, origin);
         return true;
       }
 
       if (req.method === 'GET' && url.pathname === '/api/db/schema') {
         if (!app.database) {
-          json(res, 404, { error: 'No database on this example' });
+          json(res, 404, { error: 'No database on this example' }, req, origin);
           return true;
         }
-        json(res, 200, { engine: 'sqlite', product: app.product, tables: app.database.schema() });
+        json(res, 200, { engine: 'sqlite', product: app.product, tables: app.database.schema() }, req, origin);
         return true;
       }
 
       if (req.method === 'GET' && url.pathname === '/api/db/model') {
         if (!app.database) {
-          json(res, 404, { error: 'No database on this example' });
+          json(res, 404, { error: 'No database on this example' }, req, origin);
           return true;
         }
         json(res, 200, {
@@ -428,42 +551,59 @@ export function createExampleDispatcher(
           tables: app.database.schema(),
           resources: app.catalog?.resources ?? [],
           grants: app.catalog?.grants ?? [],
-        });
+        }, req, origin);
         return true;
       }
 
       if (req.method === 'GET' && url.pathname === '/api/db/table') {
         if (!app.database) {
-          json(res, 404, { error: 'No database on this example' });
+          json(res, 404, { error: 'No database on this example' }, req, origin);
           return true;
         }
         const name = url.searchParams.get('name');
         if (!name) {
-          json(res, 400, { error: 'name is required' });
+          json(res, 400, { error: 'name is required' }, req, origin);
           return true;
         }
-        json(res, 200, app.database.tablePreview(name, Number(url.searchParams.get('limit') ?? 200)));
+        json(res, 200, app.database.tablePreview(name, Number(url.searchParams.get('limit') ?? 200)), req, origin);
         return true;
       }
 
       if (req.method === 'POST' && url.pathname === '/api/db/query') {
         if (!app.database) {
-          json(res, 404, { error: 'No database on this example' });
+          json(res, 404, { error: 'No database on this example' }, req, origin);
           return true;
         }
         const body = JSON.parse(await readBody(req)) as { sql?: string };
-        json(res, 200, app.database.query(String(body.sql ?? '')));
+        json(res, 200, app.database.query(String(body.sql ?? '')), req, origin);
         return true;
       }
 
       if (req.method === 'POST' && url.pathname === '/api/chat') {
         if (!agent) {
-          json(res, 404, { error: 'This example does not include a chat agent' });
+          json(res, 404, { error: 'This example does not include a chat agent' }, req, origin);
           return true;
         }
         const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
-        const openai = (body.openai ?? {}) as { apiKey?: string; baseUrl?: string; model?: string };
-        const apiKey = openai.apiKey || process.env.OPENAI_API_KEY;
+        const openaiRaw = (body.openai && typeof body.openai === 'object' ? body.openai : {}) as { apiKey?: string; baseUrl?: string; model?: string };
+        const callerKey = typeof openaiRaw.apiKey === 'string' ? openaiRaw.apiKey.trim() : '';
+        const callerBase = typeof openaiRaw.baseUrl === 'string' ? openaiRaw.baseUrl.trim() : '';
+        const envBase = (process.env.OPENAI_BASE_URL ?? '').trim();
+        const hasCustomBase = Boolean(callerBase) && callerBase !== envBase;
+        let validatedBaseUrl = envBase;
+        if (hasCustomBase) {
+          validatedBaseUrl = validateRemoteBaseUrl(callerBase);
+          if (!callerKey) {
+            json(res, 400, { error: 'Custom baseUrl requires a caller-supplied apiKey; server OPENAI_API_KEY is never sent to custom endpoints.' }, req, origin);
+            return true;
+          }
+        }
+        const apiKey = hasCustomBase ? callerKey : (callerKey || process.env.OPENAI_API_KEY || '');
+        const sanitizedOpenai = {
+          apiKey: callerKey,
+          baseUrl: validatedBaseUrl,
+          model: typeof openaiRaw.model === 'string' ? openaiRaw.model : undefined,
+        };
         const subject = subjectById(app, typeof body.subjectId === 'string' ? body.subjectId : null);
         const view = await app.grantbound.project({
           subject,
@@ -481,7 +621,7 @@ export function createExampleDispatcher(
             surfaces: composed?.surfaces ?? surfaces,
             suggestions: composed?.suggestions ?? [],
             prompts: composed?.prompts ?? [],
-          });
+          }, req, origin);
           return true;
         }
         try {
@@ -489,7 +629,7 @@ export function createExampleDispatcher(
             subjectId: body.subjectId ?? app.defaultSubjectId,
             message: body.message,
             history: body.history ?? [],
-            openai,
+            openai: sanitizedOpenai,
             view,
             surfaces: composed?.surfaces ?? surfaces,
           }) as { text?: string; surfaces?: unknown };
@@ -506,21 +646,21 @@ export function createExampleDispatcher(
             surfaces: constrained?.surfaces ?? nextSurfaces,
             suggestions: constrained?.suggestions ?? composed?.suggestions ?? [],
             prompts: constrained?.prompts ?? composed?.prompts ?? [],
-          });
+          }, req, origin);
         } catch (error) {
           json(res, 200, {
             text: `${error instanceof Error ? error.message : 'Agent failed'}. Install Python deps with: pip install -r agent-studio/python/requirements.txt`,
             surfaces: composed?.surfaces ?? surfaces,
             suggestions: composed?.suggestions ?? [],
             prompts: composed?.prompts ?? [],
-          });
+          }, req, origin);
         }
         return true;
       }
 
       if (req.method === 'POST' && url.pathname === '/api/compose') {
         if (!app.composeUi) {
-          json(res, 404, { error: 'This example does not compose UI' });
+          json(res, 404, { error: 'This example does not compose UI' }, req, origin);
           return true;
         }
         const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
@@ -534,7 +674,7 @@ export function createExampleDispatcher(
           view,
           message: String(body.message ?? ''),
           surfaces: Array.isArray(body.surfaces) ? body.surfaces as UiSurface[] : [],
-        }));
+        }), req, origin);
         return true;
       }
 
@@ -556,10 +696,10 @@ export function createExampleDispatcher(
         }
       }
 
-      json(res, 404, { error: 'Not found' });
+      json(res, 404, { error: 'Not found' }, req, origin);
       return true;
     } catch (error) {
-      json(res, 400, { error: error instanceof Error ? error.message : 'Request failed' });
+      json(res, 400, { error: error instanceof Error ? error.message : 'Request failed' }, req, origin);
       return true;
     }
   };
@@ -583,7 +723,7 @@ export async function startExampleHost(
   const dispatch = createExampleDispatcher(app, { ...options, port });
   const server = createServer(async (req, res) => {
     const handled = await dispatch(req, res);
-    if (!handled) json(res, 404, { error: 'Not found' });
+    if (!handled) json(res, 404, { error: 'Not found' }, req);
   });
 
   await new Promise<void>(resolveListen => {

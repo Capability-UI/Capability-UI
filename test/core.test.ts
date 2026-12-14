@@ -140,7 +140,7 @@ test('read applies redact obligations before returning records', async () => {
 
 test('delegation attenuates the recipient scope', async () => {
   const grantbound = new Grantbound(); grantbound.register(notes());
-  grantbound.policy.allow({ id: 'john-delegate', principal: { id: john.id }, operation: 'delegate', resource: { id: 'notes.john' }, priority: 10 });
+  grantbound.policy.allow({ id: 'john-delegate', principal: { id: john.id }, operation: ['read', 'delegate'], resource: { id: 'notes.john' }, priority: 10 });
   const grant = await grantbound.delegate({
     from: john, to: other, capability: 'notes.john',
     operations: ['read'], scope: { fields: ['title'] }, purpose: 'briefing', expiresInMs: 60_000
@@ -179,7 +179,7 @@ test('rejects an execution after its prepared policy version becomes stale', asy
 test('enforces stored delegation grants during execution', async () => {
   const grantbound = new Grantbound(); let calls = 0;
   grantbound.register(defineCapability({ id: 'notes.read', version: '1.0', sensitivity: 'personal', schema: { type: 'object' }, operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'reversible', handler: async () => { calls++; return { ok: true }; } }));
-  grantbound.policy.allow({ id: 'delegate', principal: { id: john.id }, operation: 'delegate', resource: { id: 'notes.read' }, priority: 10 });
+  grantbound.policy.allow({ id: 'delegate', principal: { id: john.id }, operation: ['execute', 'delegate'], resource: { id: 'notes.read' }, priority: 10 });
   const grant = await grantbound.delegate({ from: john, to: other, capability: 'notes.read', operations: ['execute'], purpose: 'briefing', expiresInMs: 60_000 });
   const result = await grantbound.execute({ subject: other, capability: 'notes.read', input: {}, purpose: 'briefing', delegation: grant, context: {} });
   assert.equal(result.status, 'succeeded'); assert.equal(calls, 1);
@@ -189,7 +189,7 @@ test('serves authorized tools through MCP JSON-RPC', async () => {
   const grantbound = new Grantbound();
   grantbound.register(defineCapability({ id: 'notes.summarize', version: '1.0', sensitivity: 'personal', schema: { type: 'object' }, operation: 'execute', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, sideEffects: [], risk: 'low', confirmation: 'none', idempotency: 'none', reversibility: 'reversible', handler: async () => ({ summary: 'done' }) }));
   grantbound.policy.allow({ id: 'mcp-tool', principal: { id: 'service:mcp' }, operation: 'execute', resource: { id: 'notes.summarize' }, priority: 10 });
-  const server = createMCPServer({ name: 'test', grantbound });
+  const server = createMCPServer({ name: 'test', grantbound, authenticate: () => subject('service:mcp') });
   const response = await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   assert.equal((response.result as { tools: unknown[] }).tools.length, 1);
 });
@@ -259,7 +259,7 @@ test('returns the same receipt for a duplicate idempotency key', async () => {
 
 test('MCP exposes prompts and session metadata', async () => {
   const grantbound = new Grantbound();
-  const server = createMCPServer({ name: 'test', grantbound, prompts: [{ name: 'brief', description: 'Make a brief', get: args => ({ args }) }] });
+  const server = createMCPServer({ name: 'test', grantbound, authenticate: () => john, prompts: [{ name: 'brief', description: 'Make a brief', get: args => ({ args }) }] });
   const initialized = await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize' });
   assert.equal((initialized.result as { _grantbound: { session: { transport: string } } })._grantbound.session.transport, 'streamable_http');
   const listed = await server.handle({ jsonrpc: '2.0', id: 2, method: 'prompts/list' });
@@ -643,7 +643,7 @@ test('delete high-risk explicit confirmation defaults apply on direct register',
 test('guest denials use NO_ACCOUNT; authenticated denials use NO_MATCHING_ALLOW; public guest allow still works', async () => {
   const grantbound = new Grantbound();
   grantbound.register({ ...notes(), id: 'notes.private', read: async () => [{ title: 'private' }] });
-  grantbound.register({ ...notes(), id: 'notes.public', read: async () => [{ title: 'public' }] });
+  grantbound.register({ ...notes(), id: 'notes.public', sensitivity: 'public', read: async () => [{ title: 'public' }] });
   grantbound.register({ ...sendMail(async () => ({ sent: true })), confirmation: 'none', idempotency: 'none' });
   grantbound.register(defineCapability({
     id: 'ping.public', version: '1.0', sensitivity: 'public', schema: { type: 'object' },
