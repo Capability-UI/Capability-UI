@@ -316,7 +316,7 @@ test('idempotency respects policy revocation, invalid regex fails closed, and su
   assert.equal(dec.effect, 'deny');
 });
 
-test('SQLite persistence round-trips reversibleBy, OBO provenance, delegationChain, approvedBy, taint, and delegation parentGrantId/maxDepth', async () => {
+test('SQLite persistence round-trips reversibleBy, OBO provenance, delegationChain, approvedBy, provenance, and delegation parentGrantId/maxDepth', async () => {
   const handle = openNodeSqlite(':memory:');
   handle.exec(GRANTBOUND_SQLITE_SCHEMA);
   const p = new SqliteGrantboundPersistence(handle.client);
@@ -329,7 +329,7 @@ test('SQLite persistence round-trips reversibleBy, OBO provenance, delegationCha
     onBehalfOf: { id: 'user:alice', type: 'user' },
     delegationChain: ['g1', 'g2'],
     approvedBy: 'user:alice',
-    taint: ['untrusted_external'],
+    provenance: ['untrusted_external'],
     capability: 'workspace.write',
     operation: 'execute',
     resourceRefs: [{ id: 'workspace.write' }],
@@ -344,7 +344,7 @@ test('SQLite persistence round-trips reversibleBy, OBO provenance, delegationCha
   assert.deepEqual(loaded?.onBehalfOf, { id: 'user:alice', type: 'user' });
   assert.deepEqual(loaded?.delegationChain, ['g1', 'g2']);
   assert.equal(loaded?.approvedBy, 'user:alice');
-  assert.deepEqual(loaded?.taint, ['untrusted_external']);
+  assert.deepEqual(loaded?.provenance, ['untrusted_external']);
 
   await p.appendDelegation({
     id: 'g2',
@@ -813,7 +813,7 @@ test('GB-H2/H6/H7: SQLite persistence rejects function conditions, fails closed 
     onBehalfOf: { id: 'user:alice', type: 'user' },
     delegationChain: ['g1'],
     approvedBy: 'user:alice',
-    taint: ['untrusted_external'],
+    provenance: ['untrusted_external'],
     reversibleBy: 'undo.op',
     capability: 'notes.delete',
     operation: 'delete',
@@ -828,7 +828,7 @@ test('GB-H2/H6/H7: SQLite persistence rejects function conditions, fails closed 
   assert.equal(scrubbed?.approvedBy, undefined);
   assert.equal(scrubbed?.onBehalfOf, undefined);
   assert.equal(scrubbed?.delegationChain, undefined);
-  assert.equal(scrubbed?.taint, undefined);
+  assert.equal(scrubbed?.provenance, undefined);
   assert.equal(scrubbed?.reversibleBy, undefined);
 
   // Corrupt policy JSON fails closed
@@ -947,7 +947,7 @@ test('Medium hardening: Invalid Date delegation/token, schema Object.hasOwn/NaN/
   assert.deepEqual(mounted.capabilities.map(c => c.id), ['schema.safeTool']);
   const qSchema = (mounted.capabilities[0]?.inputSchema.properties as Record<string, Record<string, unknown>>)?.q;
   assert.equal(qSchema?.pattern, undefined);
-  await gb.execute({ subject: alice, capability: 'schema.safeTool', input: { q: 'hi' }, context: { purpose: 'lookup', taint: ['secret'], actorSecret: 'nope' } });
+  await gb.execute({ subject: alice, capability: 'schema.safeTool', input: { q: 'hi' }, context: { purpose: 'lookup', provenance: ['secret'], actorSecret: 'nope' } });
   assert.deepEqual(seenContexts, [{ purpose: 'lookup' }]);
 
   // CLI without --subject defaults to unauthenticated anonymous

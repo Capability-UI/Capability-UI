@@ -130,7 +130,7 @@ create table if not exists gb_receipts (
   on_behalf_of jsonb,
   delegation_chain jsonb,
   approved_by text,
-  taint jsonb,
+  provenance jsonb,
   capability_id text not null,
   operation text,
   resource_refs jsonb,
@@ -178,7 +178,7 @@ export class PostgresPersistence implements GrantboundPersistence {
         [actor.id, actor.type, actor.authenticated, '{}'],
       );
       await this.db.query(
-        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, taint, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at) values ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9::jsonb,$10,$11,$12::jsonb,$13,$14::jsonb,$15::jsonb,$16,$17)',
+        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at) values ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9::jsonb,$10,$11,$12::jsonb,$13,$14::jsonb,$15::jsonb,$16,$17)',
         [
           receipt.id,
           receipt.decision.requestId,
@@ -188,7 +188,7 @@ export class PostgresPersistence implements GrantboundPersistence {
           JSON.stringify(receipt.onBehalfOf ?? null),
           JSON.stringify(receipt.delegationChain ?? null),
           receipt.approvedBy ?? null,
-          JSON.stringify(receipt.taint ?? null),
+          JSON.stringify(receipt.provenance ?? null),
           receipt.capability,
           receipt.operation ?? null,
           JSON.stringify(receipt.resourceRefs ?? null),
@@ -203,7 +203,7 @@ export class PostgresPersistence implements GrantboundPersistence {
   }
 
   async receipts(query: { actorId?: string; capability?: string; status?: Receipt['status'] } = {}): Promise<Receipt[]> {
-    const result = await this.db.query<any>('select id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, taint, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at from gb_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) order by created_at desc', [query.actorId ?? null, query.capability ?? null, query.status ?? null]);
+    const result = await this.db.query<any>('select id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at from gb_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) order by created_at desc', [query.actorId ?? null, query.capability ?? null, query.status ?? null]);
     return result.rows.map(row => ({
       id: row.id,
       status: row.status,
@@ -211,7 +211,7 @@ export class PostgresPersistence implements GrantboundPersistence {
       onBehalfOf: row.on_behalf_of ?? undefined,
       delegationChain: row.delegation_chain ?? undefined,
       approvedBy: row.approved_by ?? undefined,
-      taint: row.taint ?? undefined,
+      provenance: row.provenance ?? undefined,
       capability: row.capability_id,
       operation: row.operation ?? undefined,
       resourceRefs: row.resource_refs ?? undefined,
@@ -268,7 +268,7 @@ export class PostgresPersistence implements GrantboundPersistence {
     for (const receipt of rows) {
       if (!receiptReferencesResource(receipt, resourceId)) continue;
       await this.db.query(
-        'update gb_receipts set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, taint = null, reversible_by = null where id = $1',
+        'update gb_receipts set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, provenance = null, reversible_by = null where id = $1',
         [receipt.id],
       );
       count++;
@@ -368,7 +368,7 @@ create table if not exists gb_receipts (
   on_behalf_of text,
   delegation_chain text,
   approved_by text,
-  taint text,
+  provenance text,
   capability_id text not null,
   operation text,
   resource_refs text,
@@ -500,7 +500,7 @@ export async function migrateSqliteGrantboundSchema(handle: NodeSqliteHandle): P
           on_behalf_of text,
           delegation_chain text,
           approved_by text,
-          taint text,
+          provenance text,
           capability_id text not null,
           operation text,
           resource_refs text,
@@ -526,7 +526,7 @@ export async function migrateSqliteGrantboundSchema(handle: NodeSqliteHandle): P
       if (!columns.has('on_behalf_of')) handle.exec('alter table gb_receipts add column on_behalf_of text');
       if (!columns.has('delegation_chain')) handle.exec('alter table gb_receipts add column delegation_chain text');
       if (!columns.has('approved_by')) handle.exec('alter table gb_receipts add column approved_by text');
-      if (!columns.has('taint')) handle.exec('alter table gb_receipts add column taint text');
+      if (!columns.has('provenance')) handle.exec('alter table gb_receipts add column provenance text');
       if (!columns.has('reversible_by')) handle.exec('alter table gb_receipts add column reversible_by text');
     }
     const delTables = await handle.client.query<{ name: string }>("select name from sqlite_master where type = 'table' and name = 'gb_delegation_grants'");
@@ -658,7 +658,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
         [actor.id, actor.type, actor.authenticated, '{}'],
       );
       await this.db.query(
-        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, taint, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [
           receipt.id,
           receipt.decision.requestId,
@@ -668,7 +668,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
           JSON.stringify(receipt.onBehalfOf ?? null),
           JSON.stringify(receipt.delegationChain ?? null),
           receipt.approvedBy ?? null,
-          JSON.stringify(receipt.taint ?? null),
+          JSON.stringify(receipt.provenance ?? null),
           receipt.capability,
           receipt.operation ?? null,
           JSON.stringify(receipt.resourceRefs ?? null),
@@ -689,7 +689,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
     if (query.capability) { clauses.push('capability_id = ?'); params.push(query.capability); }
     if (query.status) { clauses.push('status = ?'); params.push(query.status); }
     const where = clauses.length ? `where ${clauses.join(' and ')}` : '';
-    const result = await this.db.query<any>(`select id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, taint, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at from gb_receipts ${where} order by created_at desc`, params);
+    const result = await this.db.query<any>(`select id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, created_at from gb_receipts ${where} order by created_at desc`, params);
     return result.rows.map(row => ({
       id: row.id,
       status: row.status,
@@ -697,7 +697,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
       onBehalfOf: parseNullableJson(row.on_behalf_of) as Receipt['onBehalfOf'],
       delegationChain: parseNullableJson(row.delegation_chain) as Receipt['delegationChain'],
       approvedBy: row.approved_by ?? undefined,
-      taint: parseNullableJson(row.taint) as Receipt['taint'],
+      provenance: parseNullableJson(row.provenance) as Receipt['provenance'],
       capability: row.capability_id,
       operation: row.operation ?? undefined,
       resourceRefs: parseNullableJson(row.resource_refs) as Receipt['resourceRefs'],
@@ -771,7 +771,7 @@ export class SqliteGrantboundPersistence implements GrantboundPersistence {
     for (const receipt of rows) {
       if (!receiptReferencesResource(receipt, resourceId)) continue;
       await this.db.query(
-        'update gb_receipts set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, taint = null, reversible_by = null where id = ?',
+        'update gb_receipts set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, provenance = null, reversible_by = null where id = ?',
         [receipt.id],
       );
       count++;

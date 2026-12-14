@@ -12,7 +12,7 @@ First full Grantbound release of `@grantbound/core` from `main`, including proto
 
 - **On-behalf-of (OBO) human approver provenance:** Human approvers can confirm agent-prepared actions with explicit `approvedBy` and OBO provenance recorded on receipts.
 - **Strict attenuated delegation:** Added `parentGrantId` and `maxDepth` support for sub-delegations across `project`, `read`, and `execute`.
-- **Information-flow controls and declarative policies:** Added taint tags, `sensitivityCeiling` enforcement, and declarative AST policy conditions persisted and hydrated by `SqliteGrantboundPersistence`.
+- **Information-flow controls and declarative policies:** Added provenance tags, `sensitivityCeiling` enforcement, and declarative AST policy conditions persisted and hydrated by `SqliteGrantboundPersistence`.
 - **Execution and streaming controls:** Added `executeWithResult`, `uiHints`, strict schema validation, `rateLimit`, `budgetCap`, `AbortSignal`, `onProgress`, `subscribeView`, and remote MCP mounting via `mountMCP` / `mountMCPAsync`.
 
 ### Security Hardening
@@ -22,7 +22,7 @@ First full Grantbound release of `@grantbound/core` from `main`, including proto
 - Enforced wildcard subset, scope superset, and purpose preservation on sub-delegation, and closed purpose omission bypasses on `read()`.
 - Rejected negative `budgetUnits` and ensured `CONFIRMATION_REQUIRED` does not burn `rateLimit` slots.
 - Idempotency cache respects policy revocation, invalid regex conditions fail closed, and `subject()` infers `service` and `group` types accurately.
-- SQLite persistence now round-trips `reversibleBy`, OBO provenance, `delegationChain`, `approvedBy`, `taint`, and delegation `parentGrantId` / `maxDepth`.
+- SQLite persistence now round-trips `reversibleBy`, OBO provenance, `delegationChain`, `approvedBy`, `provenance`, and delegation `parentGrantId` / `maxDepth`.
 
 ## 0.3.0
 

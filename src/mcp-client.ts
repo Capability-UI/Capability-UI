@@ -46,7 +46,7 @@ export interface MountMCPOptions {
   namespace: string;
   defaultRisk?: Risk;
   defaultConfirmation?: ConfirmationMode;
-  taintTags?: string[];
+  provenanceTags?: string[];
 }
 
 export interface MountedRemote {
@@ -136,7 +136,7 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
   const resources: Resource[] = [];
   const defaultRisk = options.defaultRisk ?? 'high';
   const defaultConfirmation = options.defaultConfirmation ?? 'explicit';
-  const taintTags = options.taintTags ?? ['untrusted_external'];
+  const provenanceTags = options.provenanceTags ?? ['untrusted_external'];
 
   async function sync(): Promise<{ capabilities: Capability[]; resources: Resource[] }> {
     capabilities.length = 0;
@@ -167,7 +167,7 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
         confirmation: defaultConfirmation,
         idempotency: 'none',
         reversibility: 'irreversible',
-        taintTags,
+        provenanceTags,
         metadata: { mcpNamespace: options.namespace },
         uiHints: { group: `mcp:${options.namespace}`, previewFormat: 'json' },
         handler: async (input, context) => remote.callTool(toolName, input, sanitizeOutboundContext(context)),
@@ -193,7 +193,7 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
         sensitivity: 'confidential',
         description: item.description ?? `External MCP resource ${uri}`,
         schema: { type: 'object' },
-        taintTags,
+        provenanceTags,
         metadata: { mcpNamespace: options.namespace },
         read: async ({ context }) => {
           const result = await remote.readResource(uri, sanitizeOutboundContext(context));
