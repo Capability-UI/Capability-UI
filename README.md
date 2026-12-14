@@ -12,29 +12,30 @@ Grantbound Core (`@grantbound/core`) does not create, host, schedule, or manage 
 
 ## Implementation status
 
-Version `0.4.0` is a dependency-free protocol runtime with an in-memory reference engine and SQLite/PostgreSQL persistence primitives. It requires Node.js 22.5 or newer. SQLite is the recommended embedded backend: `openNodeSqlite()` (over Node's built-in `node:sqlite`, no extra dependency), `GRANTBOUND_SQLITE_SCHEMA`, and `SqliteGrantboundPersistence` implement the `GrantboundPersistence` interface; `PostgresPersistence` remains available for server deployments. It implements the Grantbound semantic core: resource and capability registration, deterministic policy evaluation, authorized views, field redaction, guarded execution, keyed confirmation hashes, subject-bound action tokens, delegation, subscriptions, MCP JSON-RPC mapping, adapter contracts, and receipts.
+Version `0.5.0` is a dependency-free protocol runtime with an in-memory reference engine, SQLite/PostgreSQL persistence primitives, tamper-evident hash-chained receipts, obligation-only `policy.guardrail()` escalation rules, and a zero-dependency WebMCP bridge. It requires Node.js 22.5 or newer. SQLite is the recommended embedded backend: `openNodeSqlite()` (over Node's built-in `node:sqlite`, no extra dependency), `GRANTBOUND_SQLITE_SCHEMA`, and `SqliteGrantboundPersistence` implement the `GrantboundPersistence` interface; `PostgresPersistence` provides full read/write parity for server deployments. It implements the Grantbound semantic core: resource and capability registration, deterministic fail-closed policy evaluation (`denyOverrides: true` by default), authorized views, field redaction, guarded execution, subject-bound keyed confirmation hashes, single-use action tokens, multi-hop delegation, subscriptions, MCP 2025 JSON-RPC mapping, WebMCP projection, adapter contracts, and hash-chained receipts.
 
-Grantbound does not currently persist resources or policies to SQL by itself. The host application owns database schemas, migrations, policy loading, transaction boundaries, durable receipt storage, authentication, and provider handlers. The Docusaurus site includes a PostgreSQL schema and repository design in [Grantbound data model](docs/docs/architecture/data-model.md).
+When `options.persistence` is configured, Grantbound auto-wires `PersistentReceiptSink`, persists declarative policy mutations (`persistPolicies: true`), and provides `hydrate()` and `flushPersistence()`. Authentication, identity proofing, transport hosting, and provider handlers remain host integrations. See [Grantbound data model](docs/docs/architecture/data-model.md) for the SQL schema and repository design.
 
 ## Implemented features
 
 - Typed resource and capability contracts
 - Separate `discover`, `inspect`, `read`, `create`, `update`, `delete`, `move`, `execute`, `share`, and `delegate` operations
 - Deny-by-default policy evaluation (`denyByDefault()` alias makes intent explicit)
-- Explicit deny precedence at equal priority
+- Fail-closed global `denyOverrides` (explicit `deny` overrides `allow` at any priority by default)
+- Obligation-only `policy.guardrail()` (`effect: 'escalate'`) and `maxCustomPolicyPriority` to enforce system guardrails without widening access
 - Subject matching by ID, role, type, or wildcard
-- Authorized projections for agents and renderers
-- Schema and side-effect metadata on capabilities
-- `prepare()` and `execute()` for guarded actions
-- Confirmation binding to an input hash
+- Authorized projections for agents, WebMCP (`bindWebMcpContext`), and renderers
+- Schema and side-effect metadata on capabilities with static ReDoS regex validation
+- `prepare()`, `execute()`, and `executeWithResult()` for guarded actions with output redaction and quota enforcement
+- Single-use confirmation binding to `{ capability, operation, input, policyVersion, subjectId, scope, purpose }` plus HMAC approval tokens (`issueApprovalToken` / `verifyApprovalToken`)
 - Field-level `writable` permissions on authorized views
 - `Projector.redact()` to apply field obligations outside the read path
-- Receipt generation through an in-memory or injected receipt sink
-- Delegation grants with purpose, expiration, operation, and scope limits
-- `revokeGrant()` to invalidate a grant before it expires (in-memory and PostgreSQL)
-- `resources/templates/list` MCP method for inspectable resource schemas
+- Hash-chained, signable receipts (`MemoryReceiptSink`, `PersistentReceiptSink`, `verifyReceiptChain()`) and cross-restart reversal tracking
+- Multi-hop attenuated delegation grants with purpose, expiration, operation, scope, and obligation limits
+- `revokeGrant()` to cascade-revoke descendant grants before expiry (in-memory, SQLite, and PostgreSQL)
+- MCP 2025 JSON-RPC profile (`initialize`, `ping`, `tools/prepare`, `tools/call` with `structuredContent`, `resources/templates/list`, `resources/subscribe`, `resources/unsubscribe`)
 - MCP-shaped `grantbound` CLI (`runGrantboundCli`, `createGrantboundCli`) for the same methods from a terminal
-- `validDuring` time-window support in PostgreSQL persistence
+- Full SQLite and PostgreSQL persistence parity (`saveResource`, `savePolicy`, `deletePolicy`, `validDuring`, delegation subject attributes, single-statement SQL receipt scrubbing)
 - No dependency on an agent framework, UI framework, database, or MCP implementation
 
 ## Learn by example
@@ -45,16 +46,16 @@ Runnable hosts live in [`examples/`](examples/README.md): Meridian (CRM), Clearl
 
 ## Install
 
-Install `0.4.0` directly from the public GitHub Release tarball (no token or `.npmrc` required; pass `--allow-remote=all` on npm 12+):
+Install `0.5.0` directly from the public GitHub Release tarball (no token or `.npmrc` required; pass `--allow-remote=all` on npm 12+):
 
 ```bash
-npm i --allow-remote=all https://github.com/Grantbound/grantbound/releases/download/v0.4.0/grantbound-core-0.4.0.tgz
+npm i --allow-remote=all https://github.com/Grantbound/grantbound/releases/download/v0.5.0/grantbound-core-0.5.0.tgz
 ```
 
 Or install directly from the public GitHub tag (pass `--allow-git=all` on npm 12+):
 
 ```bash
-npm i --allow-git=all github:Grantbound/grantbound#v0.4.0
+npm i --allow-git=all github:Grantbound/grantbound#v0.5.0
 ```
 
 Alternatively, `@grantbound/core` is mirrored on GitHub Packages (`npm.pkg.github.com`). Because GitHub Packages' npm registry requires authentication even for public packages, installing from GitHub Packages requires a personal access token (classic) with `read:packages` (do not commit the token):
@@ -66,7 +67,7 @@ Alternatively, `@grantbound/core` is mirrored on GitHub Packages (`npm.pkg.githu
 ```
 
 ```bash
-npm i @grantbound/core@0.4.0
+npm i @grantbound/core@0.5.0
 ```
 
 Maintainer publish steps: [docs/developer/publishing.md](docs/developer/publishing.md).

@@ -12,79 +12,82 @@ The TypeScript declarations in `src/index.ts` are the source of truth. This page
 
 ### `Grantbound`
 
-- `new Grantbound(receipts | options)` creates a runtime. Options include `receipts`, `confirmationKey`, `writeDeniedReceipts`, and `summarizeResult`.
-- `register(resource)` registers a `Resource` or `Capability`.
+- `new Grantbound(receipts | options)` or `denyByDefault(options)` creates a runtime. Options include `receipts`, `persistence`, `confirmationKey`, `writeDeniedReceipts`, `summarizeResult`, `approverPolicy`, `strictDelegation`, `denyOverrides` (default `true`), `hashChainReceipts` (default `true`), `signReceipt`, `maxCustomPolicyPriority`, and `persistPolicies` (default `true` when `persistence` is configured).
+- `register(resource)` / `unregister(resourceId)` registers or removes a `Resource` or `Capability` and notifies `subscribeView` listeners.
 - `registerAdapter(adapter)` attaches a `ResourceAdapter` or `ExecutionAdapter` to a registered resource.
-- `authorize(request)` returns a `Decision`. Unmatched unauthenticated requests use `NO_ACCOUNT`; unmatched authenticated requests use `NO_MATCHING_ALLOW`.
+- `policy.allow(...)`, `policy.deny(...)`, `policy.guardrail(...)`, `policy.replace(...)`, and `policy.remove(id)` manage rules with deduplicated IDs. `policy.guardrail()` creates an obligation-only `effect: 'escalate'` policy that never grants access on its own and never overrides `deny`.
+- `authorize(request)`, `authorizeSync(request)`, and `authorizeBatch(requests)` evaluate policy decisions. Unmatched unauthenticated requests return `NO_ACCOUNT`; unmatched authenticated requests return `NO_MATCHING_ALLOW`.
+- `simulate(request)` performs a dry-run evaluation (including active delegations) without writing receipts.
 - `discover(request)` returns resources allowed for `discover`.
-- `project(request)` returns an `AuthorizedView` with resources and executable capabilities.
-- `read(request)` reads through a resource adapter and records a receipt.
-- `prepare(request)` validates, authorizes, and previews an action without invoking it.
-- `execute(request)` validates, re-authorizes, checks confirmation or delegation, invokes the handler, and records a receipt.
-- `delegate(request)` creates and stores a bounded `DelegationGrant`.
-- `subscribe(request)` creates an authorized in-process subscription.
-- `publish(event)` sends a `ResourceEvent` to current listeners.
+- `project(request)` returns an `AuthorizedView` with resources, executable capabilities, and single-use action tokens.
+- `read(request)` reads through a resource adapter, enforces `fieldsWithin`, `redact`, `rate_limit`, `budget_cap`, and confirmation obligations, and records a receipt.
+- `prepare(request)` validates, authorizes, persists the prepared binding, and returns `{ request, inputHash, preview, obligations, requiresConfirmation }`.
+- `execute(request)` and `executeWithResult(request)` validate, re-authorize, verify single-use confirmation or multi-hop delegation, enforce quotas, redact outputs, invoke the handler, and record a hash-chained receipt.
+- `issueApprovalToken(...)` and `verifyApprovalToken(...)` create and verify HMAC-signed approval tokens bound to `inputHash`, `subjectId`, `approverId`, and `policyVersion`.
+- `delegate(request)` and `revokeGrant(grantId)` manage attenuated multi-hop `DelegationGrant` chains with durable persistence and cascading revocation.
+- `reverse(receiptId, request)` executes a registered `reverseCapability` once per receipt and persists `reversedAt` to prevent cross-restart reversal replay.
+- `verifyReceiptChain()` verifies SHA-256 hash-chain integrity across recorded receipts; `flushPersistence()` awaits pending background persistence writes.
+- `subscribe(request)` / `subscribeView(listener)` / `publish(event)` manage authorized resource and view-invalidation subscriptions.
 
 ## Constructors and helpers
 
 ```ts
 import {
+  bindWebMcpContext,
   capability,
   conditions,
   defineCapability,
+  denyByDefault,
   inMemoryReceipts,
+  isSafeRegexPattern,
+  projectToWebMcpTools,
   resource,
   subject,
 } from '@grantbound/core';
 ```
 
-- `subject(id, attributes?, authenticated?)` creates the example subject shape. Use verified identity data in production.
+- `subject(id, attributes?, authenticated?)` creates the example subject shape (`user`, `agent`, `service`, `group`). Use verified identity data in production.
 - `resource(id, version?)` creates a `ResourceRef`.
 - `capability(id)` creates a capability `ResourceRef`.
-- `defineCapability(config)` adds `type: 'capability'` to a capability definition.
-- `inMemoryReceipts()` creates a development/test `MemoryReceiptSink`.
-- `createGrantbound(options)` creates a runtime, optionally registering resources and injecting a receipt sink.
-- `canonicalConfirmationHash({ capability, operation, input, policyVersion }, confirmationKey?)` is the confirmation digest. `canonicalInputHash` remains for non-confirmation hashing.
-- `stripReceiptContent(receipt)`, `scrubReceiptsForResource(receipts, resourceId)`, and `grantbound.scrubForResource(resourceId)` drop summaries and confirmation material after a hard delete. Persistence stores implement the same method.
+- `defineCapability(config)` adds `type: 'capability'` and safe delete defaults to a capability definition.
+- `inMemoryReceipts()` creates a bounded, hash-chained `MemoryReceiptSink`. When `options.persistence` is configured without custom `options.receipts`, `Grantbound` auto-wires `PersistentReceiptSink`.
+- `createGrantbound(options)` / `denyByDefault(options)` creates a closed-by-default runtime.
+- `canonicalConfirmationHash({ capability, operation, input, policyVersion, subjectId?, scope?, purpose? }, confirmationKey?)` computes the subject-, scope-, and purpose-bound HMAC confirmation digest. `canonicalInputHash` remains for non-confirmation hashing.
+- `stripReceiptContent(receipt)`, `scrubReceiptsForResource(receipts, resourceId)`, and `grantbound.scrubForResource(resourceId)` drop summaries and confirmation material after a hard delete. SQLite and PostgreSQL persistence stores execute single-statement SQL scrubs.
 - `verifyActionToken(view, token)` finds a token in an authorized view for client-side routing.
-- `conditions.purposeIs(value)` matches the request purpose.
-- `conditions.recipientCountAtMost(max)` checks an array named `recipients` in proposed input.
-- `conditions.inputFieldEquals(field, expected)` checks one top-level proposed input field.
+- `isSafeRegexPattern(pattern)` validates regex patterns statically against ReDoS backtracking constructs.
+- `conditions`: `subjectIs`, `roleIs`, `ownerIsSubject`, `resourceInWorkspace`, `fieldsWithin`, `purposeIs`, `approvalPresent`, `timeBetween` (including overnight UTC windows), `deviceTrustAtLeast`, `mfaRecent`, `recipientCountAtMost`, `amountAtMost`, `domainIs`, `queryContainsNoSecrets`, `inputFieldEquals`, plus serializable declarative helpers `inputPrefix`, `inputEq`, `provenanceAbsent`, and `provenancePresent`.
 
 ## Core types
 
 - `Subject`: `id`, `type`, `authenticated`, and arbitrary `attributes`.
 - `Resource`: identity, type, version, sensitivity, schema, owner, metadata, and optional `read` function.
 - `Capability`: a resource with operation, input and output schemas, side effects, risk, confirmation, idempotency, reversibility, and handler.
-- `Policy`: principal, operation, resource, optional scope, conditions, obligations, priority, and expiry.
+- `Policy`: principal, operation, resource, effect (`allow`, `deny`, or `escalate`), optional `system`, scope, conditions, obligations, priority, `validDuring`, and expiry.
 - `Decision`: effect, reason code, matched policies, obligations, policy version, and request ID.
 - `AuthorizedView`: subject-specific resources, capabilities, and policy version.
-- `Receipt`: status, actor, capability, optional `operation`, optional input hash, decision, result summary, and timestamp. Never includes the raw input payload.
-- `ReceiptQuery`: optional request, actor, capability, and status filters for receipt lookup.
-- `DelegationGrant`: source, recipient, capability, allowed operations, scope, purpose, and expiration.
+- `Receipt`: status, actor, capability, optional `operation`, optional input hash, decision, result summary, `reversibleBy`, `reversedAt`, hash-chain metadata (`seq`, `prevHash`, `eventHash`), optional `signature`, and timestamp. Never includes the raw input payload.
+- `ReceiptQuery`: optional `requestId`, `actorId`, `capability`, `status`, `limit`, and `offset` filters for receipt lookup.
+- `DelegationGrant`: source, recipient, capability, allowed operations, scope, purpose, optional `obligations`, `parentGrantId`, `maxDepth`, and expiration.
 
-## MCP profile
+## MCP 2025 and WebMCP
 
-- `createMCPServer({ grantbound, name, authenticate? })` returns an object with `handle(request)`.
-- Supported methods in the reference profile: `initialize`, `resources/list`, `resources/read`, `resources/templates/list`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`, and `resources/subscribe`.
-- `tools/call` forwards confirmation, idempotency keys, action tokens, and delegation grants when the client supplies them.
-- The MCP profile is transport-neutral. Host it behind HTTP, WebSocket, stdio, or another framing layer.
+- `createMCPServer({ grantbound, name, authenticate?, resolveContext?, resolveConfirmation?, exposePolicyMetadata?, listDiscoverableTools? })` returns an object with `handle(request)` and `closeAllSubscriptions()`.
+- Supported methods: `initialize`, `ping`, `notifications/initialized`, `resources/list`, `resources/read`, `resources/templates/list`, `tools/list` (with MCP `annotations`), `tools/prepare`, `tools/call` (with `structuredContent` and redacted policy metadata by default), `prompts/list`, `prompts/get`, `resources/subscribe`, and `resources/unsubscribe`.
+- `mountMCP(grantbound, remote, options)` and `mountMCPAsync(...)` mount remote MCP servers under a namespace with schema sanitization, caps, stale tool/resource unregister on `sync()`, and `unmount()`.
+- `projectToWebMcpTools(view, options)` and `bindWebMcpContext(modelContext, options)` project authorized capabilities to browser WebMCP (`navigator.modelContext` / `document.modelContext`) with automatic `AbortController` revocation sync on policy or delegation changes.
 
 ## CLI profile
 
-- `runGrantboundCli({ grantbound, argv })` maps `grantbound resources list` and `grantbound tools call` onto those MCP methods.
+- `runGrantboundCli({ grantbound, argv })` maps `grantbound resources list`, `grantbound tools prepare`, and `grantbound tools call` onto MCP methods, binding `--subject` and `--purpose` into `--confirm`.
 - `createGrantboundCli({ grantbound })` binds a host runtime for scripts and tests.
 - The `grantbound` binary loads `--host <module>` and prints the JSON-RPC response.
 
-## Adapter contracts
+## Persistence and adapter contracts
 
-- `IdentityAdapter` resolves an authenticated transport request to a `Subject`.
-- `ResourceAdapter` loads current data for a registered resource.
-- `ExecutionAdapter` invokes a capability handler through a host service.
-- `PolicyAdapter` describes an external policy engine integration.
-- `RendererAdapter<T>` converts an `AuthorizedView` into a client-specific presentation.
-
-These interfaces describe integration boundaries. The current `Grantbound` instance remains the in-memory reference evaluator; SQL-backed policy and resource stores must be implemented by the host as described in [Grantbound data model](architecture/data-model).
+- `openNodeSqlite(location?)` + `GRANTBOUND_SQLITE_SCHEMA` + `SqliteGrantboundPersistence` + `migrateSqliteGrantboundSchema(handle)` provide embedded WAL-mode SQLite persistence with prepared-statement caching and serialized transactions.
+- `GRANTBOUND_POSTGRES_SCHEMA` + `PostgresPersistence` + `sql/001_grantbound_initial.sql` provide full PostgreSQL persistence parity with `pg.Pool.connect()` transaction support.
+- `IdentityAdapter`, `ResourceAdapter`, `ExecutionAdapter`, `PolicyAdapter`, and `RendererAdapter<T>` describe host integration boundaries.
 
 ## TypeScript imports
 

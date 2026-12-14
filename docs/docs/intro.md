@@ -50,7 +50,7 @@ sequenceDiagram
 
 ## Version and status
 
-This documentation targets the `0.3.0` TypeScript reference implementation. The semantic core is dependency-free and runs in memory. Authentication, identity proofing, SQL persistence, durable policy storage, durable receipts, transport hosting, and external agent runtimes remain host integrations. The [Grantbound data model](architecture/data-model) page shows how to persist the protocol objects in PostgreSQL.
+This documentation targets the `0.5.0` TypeScript reference implementation. The semantic core is dependency-free and runs in memory or backed by built-in SQLite (`openNodeSqlite` + `SqliteGrantboundPersistence`) and PostgreSQL (`PostgresPersistence`). Authentication, identity proofing, transport hosting, and external agent runtimes remain host integrations. The [Grantbound data model](architecture/data-model) page shows how to persist protocol objects in SQL.
 
 ## A complete runtime shape
 
