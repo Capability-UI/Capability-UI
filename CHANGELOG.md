@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.0
+
+Comprehensive security, policy, persistence, audit-integrity, MCP 2025, and WebMCP hardening release.
+
+### Security and Policy Enforcement
+
+- **Obligation-only escalation guardrails (`policy.guardrail()`):** Added `effect: 'escalate'` and `maxCustomPolicyPriority` (`GB_POLICY_PRIORITY_RESERVED`) so system guardrails (such as Priority-50 external-input escalation) attach mandatory obligations like `human_review` to already-allowed and delegated decisions without ever granting access on their own or overriding explicit denies.
+- **Fail-closed `denyOverrides: true` by default:** Explicit `deny` rules now override `allow` rules at any priority by default (set `denyOverrides: false` for legacy priority-band override semantics).
+- **Subject-, scope-, and purpose-bound confirmations:** `prepare()`, `confirm()`, and `executeWithResult()` bind `subjectId`, `scope`, and `purpose` into `canonicalConfirmationHash()`, block single-use confirmation replay even when `requestId` is omitted, consume `actionToken` on execution, harden `confirm()` against stale policy versions and invalid approvers, and add `issueApprovalToken()` / `verifyApprovalToken()`.
+- **JSON/MCP delegation support and multi-hop re-authorization:** Replaced JS object reference equality with structural verification against authoritative stored grants, cloned grants on store and return, re-authorized intermediate delegators across multi-hop chains, and merged grant obligations and delegatee `escalate` guardrails.
+- **Complete obligations on `read()` and `executeWithResult()`:** `read()` now populates `context.fields` for `conditions.fieldsWithin()`, enforces `rate_limit`, `budget_cap`, and confirmation obligations; `executeWithResult()` applies `redact` obligations to returned results; duplicate equal-priority quota keys accumulate atomically.
+- **Additional runtime hardening:** Deduplicated policy IDs in `PolicyStore`, exposed public `authorizeSync()` and `authorizeBatch()`, added stack-based `isSafeRegexPattern()` ReDoS validation, fixed fail-closed `neq`/`not_in` declarative conditions, fixed overnight `conditions.timeBetween()` windows, and made `redactValue()` cycle-safe.
+
+### Persistence, Audit Integrity, and Postgres/SQLite Parity
+
+- **Tamper-evident receipts:** Auto-wired `PersistentReceiptSink` with SHA-256 hash chaining (`seq`, `prevHash`, `eventHash`, `verifyReceiptChain()`), async `signReceipt` hook, cross-restart `reverse()` replay prevention (`reversedAt`), and `flushPersistence()`.
+- **Durable policy and grant mutations:** Auto-persisted declarative policy mutations (`persistPolicies: true`), synced policy revisions in `hydrate()`, and awaited persistence in `prepare()`, `delegate()`, and `revokeGrant()`.
+- **Full `PostgresPersistence` parity:** Implemented `saveResource`, `savePolicy`, `deletePolicy`, `receiptById`, and `markReceiptReversed`; removed wildcard-breaking foreign keys; added subject upserts in `appendDelegation` and `savePreparedAction`; synced `sql/001_grantbound_initial.sql`.
+- **Delegation subject preservation and performance:** Persisted full `Subject` (`type`, `authenticated`, `attributes`) and `obligations` on delegation grants, serialized transactions with `pg.Pool.connect()` support, added SQLite WAL/busy_timeout PRAGMAs and a 128-entry LRU statement cache, injected `clock` support into persistence, fixed non-destructive SQLite migration (`gb_receipts__v5`), and replaced N+1 receipt scrubbing with single-statement SQL updates.
+
+### MCP 2025, MCP Client, CLI, and WebMCP
+
+- **MCP 2025 server upgrades:** Added `ping`, `notifications/initialized`, `tools/prepare`, tool `annotations`, `structuredContent`, redacted policy metadata on wire receipts by default, and `resources/unsubscribe` with subscription caps.
+- **MCP client and CLI hardening:** Added recursive array schema sanitization, remote tool/resource caps, stale remote unregister on `sync()`, `unmount()`, bounded `MemoryActionTokenService`, and subject/purpose binding in CLI `--confirm`.
+- **Zero-dependency WebMCP bridge:** Exported `projectToWebMcpTools()` and `bindWebMcpContext()` from `src/webmcp.ts` with automatic `AbortController` revocation sync via `subscribeView()`.
+
 ## 0.4.0
 
 First full Grantbound release of `@grantbound/core` from `main`, including protocol upgrades, security hardening, and complete Grantbound naming across the runtime, CLI, SQL schemas, docs, and examples.

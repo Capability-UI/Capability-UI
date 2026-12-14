@@ -12,16 +12,16 @@ import TabItem from '@theme/TabItem';
 
 Grantbound is distributed as a TypeScript package with no runtime dependency on a UI library, database, MCP SDK, or agent framework.
 
-Install `0.4.0` directly from the public GitHub Release tarball (no token or `.npmrc` required; pass `--allow-remote=all` on npm 12+):
+Install `0.5.0` directly from the public GitHub Release tarball (no token or `.npmrc` required; pass `--allow-remote=all` on npm 12+):
 
 ```bash
-npm i --allow-remote=all https://github.com/Grantbound/grantbound/releases/download/v0.4.0/grantbound-core-0.4.0.tgz
+npm i --allow-remote=all https://github.com/Grantbound/grantbound/releases/download/v0.5.0/grantbound-core-0.5.0.tgz
 ```
 
 Or install from the public GitHub tag (pass `--allow-git=all` on npm 12+):
 
 ```bash
-npm i --allow-git=all github:Grantbound/grantbound#v0.4.0
+npm i --allow-git=all github:Grantbound/grantbound#v0.5.0
 ```
 
 If you prefer GitHub Packages (`npm.pkg.github.com`), GitHub's npm registry requires a classic PAT with `read:packages` even for public packages (do not commit the token):
@@ -33,7 +33,7 @@ If you prefer GitHub Packages (`npm.pkg.github.com`), GitHub's npm registry requ
 ```
 
 ```bash
-npm i @grantbound/core@0.4.0
+npm i @grantbound/core@0.5.0
 ```
 
 ## Requirements
@@ -53,7 +53,7 @@ For a project that compiles ESM TypeScript:
     "test": "node --test"
   },
   "dependencies": {
-    "@grantbound/core": "https://github.com/Grantbound/grantbound/releases/download/v0.4.0/grantbound-core-0.4.0.tgz"
+    "@grantbound/core": "https://github.com/Grantbound/grantbound/releases/download/v0.5.0/grantbound-core-0.5.0.tgz"
   }
 }
 ```
