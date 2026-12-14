@@ -94,7 +94,16 @@ function tableEl(columns, rows, actions) {
   const wrap = document.createElement('div');
   wrap.className = 'table-wrap';
   const table = document.createElement('table');
-  table.innerHTML = `<thead><tr>${columns.map((column) => `<th>${column.label}</th>`).join('')}${actions ? '<th></th>' : ''}</tr></thead>`;
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  for (const column of columns) {
+    const th = document.createElement('th');
+    th.textContent = String(column.label ?? '');
+    headRow.append(th);
+  }
+  if (actions) headRow.append(document.createElement('th'));
+  thead.append(headRow);
+  table.append(thead);
   const body = document.createElement('tbody');
   for (const row of rows) {
     const tr = document.createElement('tr');
@@ -159,22 +168,47 @@ function readForm(form, schema) {
   return data;
 }
 
-function dialogForm(title, fields, onSubmit) {
+function dialogForm(title, fieldNodes, onSubmit) {
   const dialog = $('dialog');
-  dialog.innerHTML = `<form class="stack" method="dialog"><h2>${title}</h2>${fields}<button type="submit">Save</button><button type="button" id="cancel" value="cancel">Cancel</button></form>`;
-  dialog.showModal();
-  dialog.querySelector('#cancel').addEventListener('click', () => dialog.close());
-  dialog.querySelector('form').addEventListener('submit', (event) => {
+  dialog.replaceChildren();
+  const form = document.createElement('form');
+  form.className = 'stack';
+  form.method = 'dialog';
+  const heading = document.createElement('h2');
+  heading.textContent = String(title ?? '');
+  form.append(heading, ...fieldNodes);
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'submit';
+  saveBtn.textContent = 'Save';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.id = 'cancel';
+  cancelBtn.value = 'cancel';
+  cancelBtn.textContent = 'Cancel';
+  cancelBtn.addEventListener('click', () => dialog.close());
+  form.append(saveBtn, cancelBtn);
+  form.addEventListener('submit', (event) => {
     event.preventDefault();
     onSubmit(Object.fromEntries(new FormData(event.currentTarget)));
     dialog.close();
   });
+  dialog.append(form);
+  dialog.showModal();
 }
 
 function adjust(row) {
+  const deltaInput = document.createElement('input');
+  deltaInput.name = 'delta';
+  deltaInput.type = 'number';
+  deltaInput.required = true;
+  deltaInput.placeholder = 'Delta, e.g. -2';
+  const reasonInput = document.createElement('input');
+  reasonInput.name = 'reason';
+  reasonInput.required = true;
+  reasonInput.placeholder = 'Reason';
   dialogForm(
     `Adjust ${row.sku}`,
-    `<input name="delta" type="number" required placeholder="Delta, e.g. -2" /><input name="reason" required placeholder="Reason" />`,
+    [deltaInput, reasonInput],
     async (data) => {
       await runAction({
         subjectId: state.subjectId,
@@ -188,9 +222,19 @@ function adjust(row) {
 }
 
 function draft(row) {
+  const qtyInput = document.createElement('input');
+  qtyInput.name = 'quantity';
+  qtyInput.type = 'number';
+  qtyInput.required = true;
+  qtyInput.min = '1';
+  qtyInput.value = String(Math.max(Number(row.reorderPoint) - Number(row.onHand), 1));
+  const reasonInput = document.createElement('input');
+  reasonInput.name = 'reason';
+  reasonInput.required = true;
+  reasonInput.placeholder = 'Why this order?';
   dialogForm(
     `Draft PO for ${row.sku}`,
-    `<input name="quantity" type="number" required min="1" value="${Math.max(row.reorderPoint - row.onHand, 1)}" /><input name="reason" required placeholder="Why this order?" />`,
+    [qtyInput, reasonInput],
     async (data) => {
       await runAction({
         subjectId: state.subjectId,
@@ -265,7 +309,10 @@ function renderForm(surface) {
   const section = document.createElement('form');
   section.className = 'generated-form';
   if (!cap) {
-    section.innerHTML = '<p class="quiet">This form is not on this shift.</p>';
+    const msg = document.createElement('p');
+    msg.className = 'quiet';
+    msg.textContent = 'This form is not on this shift.';
+    section.append(msg);
     return section;
   }
   const properties = cap.inputSchema?.properties ?? {};
@@ -290,7 +337,9 @@ function renderForm(surface) {
 function renderStat(surface) {
   const card = document.createElement('div');
   card.className = 'stat';
-  card.innerHTML = `<strong>${metricValue(surface)}</strong>`;
+  const strong = document.createElement('strong');
+  strong.textContent = metricValue(surface);
+  card.append(strong);
   return card;
 }
 

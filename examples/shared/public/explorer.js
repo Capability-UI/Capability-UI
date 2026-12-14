@@ -272,10 +272,29 @@ function renderDiagram(model) {
     card.dataset.table = box.name;
     const fkCols = new Set((box.foreignKeys ?? []).map((key) => key.from));
     const mapped = resourcesForTable(model, box.name);
-    card.innerHTML = `<div class="er-head">${box.name}<span>${box.rowCount} rows</span></div>${box.columns.map((column) => {
+    const headDiv = document.createElement('div');
+    headDiv.className = 'er-head';
+    headDiv.append(document.createTextNode(String(box.name ?? '')));
+    const countSpan = document.createElement('span');
+    countSpan.textContent = `${box.rowCount} rows`;
+    headDiv.append(countSpan);
+    card.append(headDiv);
+    for (const column of box.columns) {
       const kind = column.pk ? 'pk' : fkCols.has(column.name) ? 'fk' : '';
-      return `<div class="er-col ${kind}">${column.name}<em>${column.type}${column.pk ? ' · PK' : ''}${fkCols.has(column.name) ? ' · FK' : ''}</em></div>`;
-    }).join('')}${mapped.length ? `<div class="er-res">${mapped.map((item) => item.id).join(' · ')}</div>` : ''}`;
+      const colDiv = document.createElement('div');
+      colDiv.className = kind ? `er-col ${kind}` : 'er-col';
+      colDiv.append(document.createTextNode(String(column.name ?? '')));
+      const typeEm = document.createElement('em');
+      typeEm.textContent = `${column.type}${column.pk ? ' · PK' : ''}${fkCols.has(column.name) ? ' · FK' : ''}`;
+      colDiv.append(typeEm);
+      card.append(colDiv);
+    }
+    if (mapped.length) {
+      const resDiv = document.createElement('div');
+      resDiv.className = 'er-res';
+      resDiv.textContent = mapped.map((item) => item.id).join(' · ');
+      card.append(resDiv);
+    }
     bindCard(card, box);
     world.append(card);
     box.h = card.offsetHeight || box.h;
@@ -503,24 +522,56 @@ function renderMatrix(model) {
   const table = document.createElement('table');
   table.className = 'matrix';
   const head = document.createElement('thead');
-  head.innerHTML = `<tr><th>Person</th>${resources.map((item) => `<th>${item.id}</th>`).join('')}</tr>`;
+  const headRow = document.createElement('tr');
+  const personTh = document.createElement('th');
+  personTh.textContent = 'Person';
+  headRow.append(personTh);
+  for (const item of resources) {
+    const th = document.createElement('th');
+    th.textContent = String(item.id ?? '');
+    headRow.append(th);
+  }
+  head.append(headRow);
   const body = document.createElement('tbody');
   for (const person of people) {
     const tr = document.createElement('tr');
     const name = document.createElement('th');
-    name.innerHTML = `${person.label}<span>${person.role}</span>`;
+    name.append(document.createTextNode(String(person.label ?? '')));
+    const roleSpan = document.createElement('span');
+    roleSpan.textContent = String(person.role ?? '');
+    name.append(roleSpan);
     tr.append(name);
     for (const resource of resources) {
       const td = document.createElement('td');
       const grant = model.grants.find((item) => item.principalId === person.id && item.resourceId === resource.id);
       if (!grant) {
-        td.innerHTML = '<span class="deny">No grant</span>';
+        const deny = document.createElement('span');
+        deny.className = 'deny';
+        deny.textContent = 'No grant';
+        td.append(deny);
       } else {
-        td.innerHTML = `
-          <div class="ops">${grant.operations.map((op) => `<span class="op">${op}</span>`).join('')}</div>
-          <p>${grant.recordScope}</p>
-          ${grant.hiddenFields.length ? `<div class="ops">${grant.hiddenFields.map((field) => `<span class="op hide">hide ${field}</span>`).join('')}</div>` : ''}
-        `;
+        const opsDiv = document.createElement('div');
+        opsDiv.className = 'ops';
+        for (const op of grant.operations) {
+          const opSpan = document.createElement('span');
+          opSpan.className = 'op';
+          opSpan.textContent = String(op);
+          opsDiv.append(opSpan);
+        }
+        const scopeP = document.createElement('p');
+        scopeP.textContent = String(grant.recordScope ?? '');
+        td.append(opsDiv, scopeP);
+        if (grant.hiddenFields.length) {
+          const hideDiv = document.createElement('div');
+          hideDiv.className = 'ops';
+          for (const field of grant.hiddenFields) {
+            const hideSpan = document.createElement('span');
+            hideSpan.className = 'op hide';
+            hideSpan.textContent = `hide ${field}`;
+            hideDiv.append(hideSpan);
+          }
+          td.append(hideDiv);
+        }
       }
       tr.append(td);
     }
@@ -600,7 +651,13 @@ function renderAccess(model) {
     card.style.left = `${box.x}px`;
     card.style.top = `${box.y}px`;
     card.style.width = `${box.w}px`;
-    card.innerHTML = `<div class="er-head">${box.title}</div><div class="er-col">${box.subtitle}</div>`;
+    const headDiv = document.createElement('div');
+    headDiv.className = 'er-head';
+    headDiv.textContent = String(box.title ?? '');
+    const subDiv = document.createElement('div');
+    subDiv.className = 'er-col';
+    subDiv.textContent = String(box.subtitle ?? '');
+    card.append(headDiv, subDiv);
     bindAccessCard(card, box);
     world.append(card);
     box.h = card.offsetHeight || box.h;
@@ -613,11 +670,14 @@ function renderAccess(model) {
   for (const resource of model.resources) {
     const card = document.createElement('article');
     card.className = 'grant';
-    card.innerHTML = `
-      <h3>${resource.id}</h3>
-      <p>${resource.description}</p>
-      <p class="quiet-line">${resource.kind === 'action' ? 'Action writes' : 'Reads'} ${resource.writesTable ?? resource.table ?? 'no table'}</p>
-    `;
+    const heading = document.createElement('h3');
+    heading.textContent = String(resource.id ?? '');
+    const desc = document.createElement('p');
+    desc.textContent = String(resource.description ?? '');
+    const line = document.createElement('p');
+    line.className = 'quiet-line';
+    line.textContent = `${resource.kind === 'action' ? 'Action writes' : 'Reads'} ${resource.writesTable ?? resource.table ?? 'no table'}`;
+    card.append(heading, desc, line);
     list.append(card);
   }
 }

@@ -73,7 +73,21 @@ function renderBoard() {
       card.type = 'button';
       card.className = 'card';
       const last = contact.lastTouch ? `Last ${contact.lastTouch}` : '';
-      card.innerHTML = `<strong>${contact.company}</strong><span>${contact.name}</span>${contact.amount != null ? `<span>${money(contact.amount)}</span>` : ''}${last ? `<span>${last}</span>` : ''}`;
+      const companyEl = document.createElement('strong');
+      companyEl.textContent = contact.company ?? '';
+      const nameEl = document.createElement('span');
+      nameEl.textContent = contact.name ?? '';
+      card.append(companyEl, nameEl);
+      if (contact.amount != null) {
+        const amtEl = document.createElement('span');
+        amtEl.textContent = money(contact.amount);
+        card.append(amtEl);
+      }
+      if (last) {
+        const lastEl = document.createElement('span');
+        lastEl.textContent = last;
+        card.append(lastEl);
+      }
       card.addEventListener('click', () => open(contact.id));
       col.append(card);
     }
@@ -169,6 +183,13 @@ function closeDrawer() {
   renderDrawer();
 }
 
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = String(text);
+  return node;
+}
+
 function renderDrawer() {
   const drawer = $('drawer');
   const scrim = $('scrim');
@@ -180,31 +201,59 @@ function renderDrawer() {
   }
   drawer.hidden = false;
   scrim.hidden = false;
+  drawer.replaceChildren();
   const notes = state.notes.filter((item) => item.contactId === contact.id);
-  drawer.innerHTML = `
-    <div class="drawer-head">
-      <div>
-        <p class="quiet">${stageLabel(contact.stage)}</p>
-        <h2>${contact.company}</h2>
-      </div>
-      <button class="ghost" type="button" id="close-drawer">Close</button>
-    </div>
-    <p class="meta">${contact.name}${contact.title ? ` · ${contact.title}` : ''}${contact.lastTouch ? ` · last ${contact.lastTouch}` : ''}</p>
-    ${contact.phone ? `<p>${contact.phone}</p>` : ''}
-    ${contact.personalEmail ? `<p>${contact.personalEmail}</p>` : ''}
-    ${contact.amount != null ? `<p>${money(contact.amount)} open</p>` : '<p class="quiet">Deal value is hidden for this role.</p>'}
-    <h3>Activity</h3>
-    <div class="notes">${notes.map((note) => `<div class="note"><strong>${note.author}</strong><div>${note.body}</div><span class="quiet">${when(note.createdAt)}</span></div>`).join('') || '<p class="quiet">No notes yet.</p>'}</div>
-    <form class="stack" id="note-form">
-      <textarea name="body" rows="3" placeholder="Add an internal note" required></textarea>
-      <button class="primary" type="submit">Save note</button>
-    </form>
-    <div id="mail"></div>
-    <p class="flash" id="flash" hidden></p>
-    <p class="warn" id="warn" hidden></p>
-  `;
-  drawer.querySelector('#close-drawer').addEventListener('click', closeDrawer);
-  drawer.querySelector('#note-form').addEventListener('submit', async (event) => {
+
+  const head = el('div', 'drawer-head');
+  const headText = document.createElement('div');
+  headText.append(el('p', 'quiet', stageLabel(contact.stage)), el('h2', '', contact.company ?? ''));
+  const closeBtn = el('button', 'ghost', 'Close');
+  closeBtn.type = 'button';
+  closeBtn.id = 'close-drawer';
+  closeBtn.addEventListener('click', closeDrawer);
+  head.append(headText, closeBtn);
+  drawer.append(head);
+
+  const metaBits = [contact.name ?? ''];
+  if (contact.title) metaBits.push(contact.title);
+  if (contact.lastTouch) metaBits.push(`last ${contact.lastTouch}`);
+  drawer.append(el('p', 'meta', metaBits.join(' · ')));
+  if (contact.phone) drawer.append(el('p', '', contact.phone));
+  if (contact.personalEmail) drawer.append(el('p', '', contact.personalEmail));
+  if (contact.amount != null) {
+    drawer.append(el('p', '', `${money(contact.amount)} open`));
+  } else {
+    drawer.append(el('p', 'quiet', 'Deal value is hidden for this role.'));
+  }
+
+  drawer.append(el('h3', '', 'Activity'));
+  const notesEl = el('div', 'notes');
+  if (notes.length) {
+    for (const note of notes) {
+      const noteDiv = el('div', 'note');
+      noteDiv.append(
+        el('strong', '', note.author ?? ''),
+        el('div', '', note.body ?? ''),
+        el('span', 'quiet', when(note.createdAt)),
+      );
+      notesEl.append(noteDiv);
+    }
+  } else {
+    notesEl.append(el('p', 'quiet', 'No notes yet.'));
+  }
+  drawer.append(notesEl);
+
+  const noteForm = el('form', 'stack');
+  noteForm.id = 'note-form';
+  const noteArea = document.createElement('textarea');
+  noteArea.name = 'body';
+  noteArea.rows = 3;
+  noteArea.placeholder = 'Add an internal note';
+  noteArea.required = true;
+  const saveBtn = el('button', 'primary', 'Save note');
+  saveBtn.type = 'submit';
+  noteForm.append(noteArea, saveBtn);
+  noteForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const body = new FormData(event.currentTarget).get('body');
     const result = await runAction({ subjectId: state.subjectId, capability: 'crm.addNote', input: { contactId: contact.id, body } });
@@ -212,18 +261,42 @@ function renderDrawer() {
     await load();
     open(contact.id);
   });
-  const mail = drawer.querySelector('#mail');
+  drawer.append(noteForm);
+
+  const mail = document.createElement('div');
+  mail.id = 'mail';
+  drawer.append(mail);
+
+  const flash = el('p', 'flash');
+  flash.id = 'flash';
+  flash.hidden = true;
+  const warn = el('p', 'warn');
+  warn.id = 'warn';
+  warn.hidden = true;
+  drawer.append(flash, warn);
+
   if (state.canMail) {
-    mail.innerHTML = `
-      <form class="stack" id="mail-form">
-        <h3>Email</h3>
-        <input name="to" type="email" required placeholder="Recipient" value="${contact.personalEmail ?? ''}" />
-        <input name="subject" placeholder="Subject" value="Following up with ${contact.company}" />
-        <textarea name="body" rows="4" required>Hi ${contact.name.split(' ')[0]}, checking in on next steps.</textarea>
-        <button class="primary" type="submit">Send email</button>
-      </form>
-    `;
-    mail.querySelector('#mail-form').addEventListener('submit', async (event) => {
+    const mailForm = el('form', 'stack');
+    mailForm.id = 'mail-form';
+    const toInput = document.createElement('input');
+    toInput.name = 'to';
+    toInput.type = 'email';
+    toInput.required = true;
+    toInput.placeholder = 'Recipient';
+    toInput.value = contact.personalEmail ?? '';
+    const subjectInput = document.createElement('input');
+    subjectInput.name = 'subject';
+    subjectInput.placeholder = 'Subject';
+    subjectInput.value = `Following up with ${contact.company ?? ''}`;
+    const bodyInput = document.createElement('textarea');
+    bodyInput.name = 'body';
+    bodyInput.rows = 4;
+    bodyInput.required = true;
+    bodyInput.value = `Hi ${String(contact.name ?? '').split(' ')[0]}, checking in on next steps.`;
+    const sendBtn = el('button', 'primary', 'Send email');
+    sendBtn.type = 'submit';
+    mailForm.append(el('h3', '', 'Email'), toInput, subjectInput, bodyInput, sendBtn);
+    mailForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const data = Object.fromEntries(new FormData(event.currentTarget));
       const result = await runAction({
@@ -233,6 +306,7 @@ function renderDrawer() {
       });
       banner(result.receipt.status === 'succeeded' ? 'Email sent.' : 'You cannot send email with this account.', result.receipt.status === 'succeeded');
     });
+    mail.append(mailForm);
   }
 }
 

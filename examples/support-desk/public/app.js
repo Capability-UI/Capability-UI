@@ -23,6 +23,15 @@ async function load() {
   if (state.selected) open(state.selected.id);
 }
 
+const ALLOWED_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent', 'normal']);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = String(text);
+  return node;
+}
+
 function renderList() {
   const list = $('list');
   list.replaceChildren();
@@ -30,7 +39,12 @@ function renderList() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = `ticket${state.selected?.id === ticket.id ? ' on' : ''}`;
-    button.innerHTML = `<span class="pri ${ticket.priority}">${ticket.priority} · ${ticket.slaMinutes}m</span><strong>${ticket.title}</strong><span>${ticket.customer} · ${ticket.status}</span>`;
+    const priClass = ALLOWED_PRIORITIES.has(ticket.priority) ? ticket.priority : 'normal';
+    button.append(
+      el('span', `pri ${priClass}`, `${ticket.priority} · ${ticket.slaMinutes}m`),
+      el('strong', '', ticket.title),
+      el('span', '', `${ticket.customer} · ${ticket.status}`),
+    );
     button.addEventListener('click', () => open(ticket.id));
     list.append(button);
   }
@@ -41,77 +55,124 @@ function open(id) {
   renderList();
   const ticket = state.selected;
   const detail = $('detail');
+  detail.replaceChildren();
   if (!ticket) {
-    detail.innerHTML = '<div class="detail-body"><p class="empty">Pick a ticket from the queue to open the thread.</p></div>';
+    const emptyBody = el('div', 'detail-body');
+    emptyBody.append(el('p', 'empty', 'Pick a ticket from the queue to open the thread.'));
+    detail.append(emptyBody);
     return;
   }
   const thread = state.comments.filter((item) => item.ticketId === ticket.id);
-  detail.innerHTML = `
-    <div class="detail-body">
-      <p class="quiet">${ticket.id}</p>
-      <h2>${ticket.title}</h2>
-      <div class="pills">
-        <span class="pill">${ticket.customer}</span>
-        <span class="pill">${ticket.status}</span>
-        <span class="pill">${ticket.assignee.replace('user:', '')}</span>
-        <span class="pill">${ticket.requester}</span>
-      </div>
-      ${ticket.internalNotes
-        ? `<div class="internal"><strong>Internal</strong><p>${ticket.internalNotes}</p></div>`
-        : '<p class="quiet">Internal notes are not available on this account.</p>'}
-      <h3>Conversation</h3>
-      <div class="thread">${thread.map((item) => `<div class="comment"><strong>${item.author}</strong><p>${item.body}</p><span class="quiet">${when(item.createdAt)}</span></div>`).join('') || '<p class="quiet">No public comments yet.</p>'}</div>
-      <div id="lead-actions" class="actions-row"></div>
-      <p class="flash" id="flash" hidden></p>
-      <p class="warn" id="warn" hidden></p>
-    </div>
-    <form class="composer stack" id="comment-form">
-      <textarea name="body" rows="3" required placeholder="Reply to the requester"></textarea>
-      <button class="primary" type="submit">Add comment</button>
-    </form>
-  `;
-  detail.querySelector('#comment-form').addEventListener('submit', async (event) => {
+  const bodyWrap = el('div', 'detail-body');
+  bodyWrap.append(
+    el('p', 'quiet', ticket.id),
+    el('h2', '', ticket.title),
+  );
+  const pills = el('div', 'pills');
+  pills.append(
+    el('span', 'pill', ticket.customer),
+    el('span', 'pill', ticket.status),
+    el('span', 'pill', String(ticket.assignee ?? '').replace('user:', '')),
+    el('span', 'pill', ticket.requester),
+  );
+  bodyWrap.append(pills);
+  if (ticket.internalNotes) {
+    const internal = el('div', 'internal');
+    internal.append(el('strong', '', 'Internal'), el('p', '', ticket.internalNotes));
+    bodyWrap.append(internal);
+  } else {
+    bodyWrap.append(el('p', 'quiet', 'Internal notes are not available on this account.'));
+  }
+  bodyWrap.append(el('h3', '', 'Conversation'));
+  const threadEl = el('div', 'thread');
+  if (thread.length) {
+    for (const item of thread) {
+      const comment = el('div', 'comment');
+      comment.append(
+        el('strong', '', item.author),
+        el('p', '', item.body),
+        el('span', 'quiet', when(item.createdAt)),
+      );
+      threadEl.append(comment);
+    }
+  } else {
+    threadEl.append(el('p', 'quiet', 'No public comments yet.'));
+  }
+  bodyWrap.append(threadEl);
+
+  const lead = el('div', 'actions-row');
+  lead.id = 'lead-actions';
+  const flash = el('p', 'flash');
+  flash.id = 'flash';
+  flash.hidden = true;
+  const warn = el('p', 'warn');
+  warn.id = 'warn';
+  warn.hidden = true;
+  bodyWrap.append(lead, flash, warn);
+
+  const commentForm = el('form', 'composer stack');
+  commentForm.id = 'comment-form';
+  const commentArea = document.createElement('textarea');
+  commentArea.name = 'body';
+  commentArea.rows = 3;
+  commentArea.required = true;
+  commentArea.placeholder = 'Reply to the requester';
+  const commentBtn = el('button', 'primary', 'Add comment');
+  commentBtn.type = 'submit';
+  commentForm.append(commentArea, commentBtn);
+  commentForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const body = new FormData(event.currentTarget).get('body');
     await runAction({ subjectId: state.subjectId, capability: 'tickets.comment', input: { ticketId: ticket.id, body } });
     await load();
   });
-  const lead = detail.querySelector('#lead-actions');
+
+  detail.append(bodyWrap, commentForm);
+
   if (state.canAssign) {
-    lead.insertAdjacentHTML('beforeend', `
-      <form id="assign-form" class="stack">
-        <label>Assign
-          <select name="assignee">
-            <option value="user:aisha">Aisha Rahman</option>
-            <option value="user:rio">Rio Patel</option>
-          </select>
-        </label>
-        <button class="primary" type="submit">Update owner</button>
-      </form>
-    `);
-    lead.querySelector('#assign-form').addEventListener('submit', async (event) => {
+    const assignForm = el('form', 'stack');
+    assignForm.id = 'assign-form';
+    const label = el('label', '', 'Assign');
+    const select = document.createElement('select');
+    select.name = 'assignee';
+    for (const [val, text] of [['user:aisha', 'Aisha Rahman'], ['user:rio', 'Rio Patel']]) {
+      const opt = el('option', '', text);
+      opt.value = val;
+      select.append(opt);
+    }
+    label.append(select);
+    const submitBtn = el('button', 'primary', 'Update owner');
+    submitBtn.type = 'submit';
+    assignForm.append(label, submitBtn);
+    assignForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const assignee = new FormData(event.currentTarget).get('assignee');
       await runAction({ subjectId: state.subjectId, capability: 'tickets.assign', input: { ticketId: ticket.id, assignee } });
       await load();
     });
+    lead.append(assignForm);
   }
   if (state.canEscalate) {
-    lead.insertAdjacentHTML('beforeend', `
-      <form id="esc-form" class="stack">
-        <textarea name="reason" rows="2" required placeholder="Why page on-call?"></textarea>
-        <button class="danger" type="submit">Escalate</button>
-      </form>
-    `);
-    lead.querySelector('#esc-form').addEventListener('submit', async (event) => {
+    const escForm = el('form', 'stack');
+    escForm.id = 'esc-form';
+    const reasonArea = document.createElement('textarea');
+    reasonArea.name = 'reason';
+    reasonArea.rows = 2;
+    reasonArea.required = true;
+    reasonArea.placeholder = 'Why page on-call?';
+    const escBtn = el('button', 'danger', 'Escalate');
+    escBtn.type = 'submit';
+    escForm.append(reasonArea, escBtn);
+    escForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const reason = new FormData(event.currentTarget).get('reason');
       const result = await runAction({ subjectId: state.subjectId, capability: 'tickets.escalate', input: { ticketId: ticket.id, reason } });
-      const flash = document.getElementById(result.receipt.status === 'succeeded' ? 'flash' : 'warn');
-      flash.hidden = false;
-      flash.textContent = result.receipt.status === 'succeeded' ? 'On-call paged.' : 'You cannot escalate with this account.';
+      const target = document.getElementById(result.receipt.status === 'succeeded' ? 'flash' : 'warn');
+      target.hidden = false;
+      target.textContent = result.receipt.status === 'succeeded' ? 'On-call paged.' : 'You cannot escalate with this account.';
       await load();
     });
+    lead.append(escForm);
   }
 }
 

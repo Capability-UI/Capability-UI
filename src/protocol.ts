@@ -26,7 +26,8 @@ export class MemoryActionTokenService implements ActionTokenService {
   }
   verify(token: string, expected: { capabilityId: string; subjectId: string; audience: string; policyVersion: string }): ActionTokenClaims {
     const claims = this.tokens.get(token);
-    if (!claims || claims.expiresAt <= new Date().toISOString()) throw new Error('INVALID_ACTION_TOKEN');
+    const expMs = claims ? Date.parse(claims.expiresAt) : Number.NaN;
+    if (!claims || !Number.isFinite(expMs) || expMs <= Date.now()) throw new Error('INVALID_ACTION_TOKEN');
     if (claims.capabilityId !== expected.capabilityId || claims.subjectId !== expected.subjectId || claims.audience !== expected.audience || claims.policyVersion !== expected.policyVersion) throw new Error('INVALID_ACTION_TOKEN');
     return claims;
   }

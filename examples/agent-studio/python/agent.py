@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -137,7 +140,12 @@ def build_agent(model_name: str, api_key: str, base_url: str | None):
     @agent.tool
     async def cup_call_tool(ctx: RunContext[CupClient], name: str, arguments_json: str) -> str:
         """Execute a Grantbound capability. arguments_json is a JSON object. Confirmation is bound automatically."""
-        arguments = json.loads(arguments_json or "{}")
+        try:
+            arguments = json.loads(arguments_json or "{}")
+        except json.JSONDecodeError as exc:
+            return json.dumps({"isError": True, "error": f"Invalid arguments JSON: {exc}"})
+        if not isinstance(arguments, dict):
+            return json.dumps({"isError": True, "error": "Tool arguments must be a JSON object"})
         result = await ctx.deps.call(
             "tools/call",
             {
@@ -150,6 +158,53 @@ def build_agent(model_name: str, api_key: str, base_url: str | None):
         return json.dumps(result, indent=2)
 
     return agent
+
+
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+        ip_obj = ip_obj.ipv4_mapped
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+        or not ip_obj.is_global
+    )
+
+
+def validate_remote_base_url(raw_url: str) -> str:
+    parsed = urlparse(raw_url)
+    if parsed.scheme != "https":
+        raise ValueError("Custom OpenAI baseUrl must use https://")
+    if parsed.username or parsed.password:
+        raise ValueError("Custom OpenAI baseUrl must not contain credentials")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("Custom OpenAI baseUrl is missing a hostname")
+    if host in ("localhost", "metadata.google.internal", "metadata") or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("Custom OpenAI baseUrl host is not allowed")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        if _is_forbidden_ip(ip_obj):
+            raise ValueError("Custom OpenAI baseUrl cannot target private or loopback IP addresses")
+        return raw_url
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"Custom OpenAI baseUrl host could not be resolved: {exc}") from exc
+    if not infos:
+        raise ValueError("Custom OpenAI baseUrl host did not resolve")
+    for info in infos:
+        addr = info[4][0]
+        resolved_ip = ipaddress.ip_address(addr)
+        if _is_forbidden_ip(resolved_ip):
+            raise ValueError("Custom OpenAI baseUrl resolved to a private or loopback IP address")
+    return raw_url
 
 
 def view_brief(view: Any) -> str:
@@ -171,10 +226,25 @@ def view_brief(view: Any) -> str:
 
 
 async def handle(request: dict[str, Any]) -> dict[str, Any]:
-    openai = request.get("openai") or {}
-    api_key = openai.get("apiKey") or os.environ.get("OPENAI_API_KEY") or ""
-    base_url = openai.get("baseUrl") or os.environ.get("OPENAI_BASE_URL") or ""
-    model_name = openai.get("model") or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini"
+    openai = request.get("openai") if isinstance(request.get("openai"), dict) else {}
+    caller_key = str(openai.get("apiKey") or "").strip()
+    caller_base = str(openai.get("baseUrl") or "").strip()
+    env_base = (os.environ.get("OPENAI_BASE_URL") or "").strip()
+    has_custom_base = bool(caller_base) and caller_base != env_base
+
+    if has_custom_base:
+        try:
+            base_url = validate_remote_base_url(caller_base)
+        except ValueError as exc:
+            return {"text": f"Rejected OpenAI baseUrl: {exc}", "surfaces": request.get("surfaces") if isinstance(request.get("surfaces"), list) else []}
+        if not caller_key:
+            return {"text": "Custom baseUrl requires a caller-supplied API key; server OPENAI_API_KEY will not be sent to custom endpoints.", "surfaces": request.get("surfaces") if isinstance(request.get("surfaces"), list) else []}
+        api_key = caller_key
+    else:
+        base_url = env_base
+        api_key = caller_key or (os.environ.get("OPENAI_API_KEY") or "").strip()
+
+    model_name = str(openai.get("model") or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini")
     subject_id = str(request.get("subjectId") or "user:nia")
     message = str(request.get("message") or "")
     surfaces = request.get("surfaces") if isinstance(request.get("surfaces"), list) else []
@@ -219,10 +289,19 @@ async def main() -> None:
         line = await reader.readline()
         if not line:
             break
-        raw = line.decode("utf-8").strip()
+        raw = line.decode("utf-8", errors="replace").strip()
         if not raw:
             continue
-        request = json.loads(raw)
+        try:
+            request = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            sys.stdout.write(json.dumps({"id": None, "error": f"Invalid JSON: {exc}"}) + "\n")
+            sys.stdout.flush()
+            continue
+        if not isinstance(request, dict):
+            sys.stdout.write(json.dumps({"id": None, "error": "Request must be a JSON object"}) + "\n")
+            sys.stdout.flush()
+            continue
         result = await handle(request)
         sys.stdout.write(json.dumps({"id": request.get("id"), "result": result}) + "\n")
         sys.stdout.flush()

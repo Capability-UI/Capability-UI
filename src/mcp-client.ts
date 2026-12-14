@@ -65,6 +65,66 @@ function normalizeList<T>(value: unknown, key: string): T[] {
   return [];
 }
 
+const SAFE_MCP_TOOL_NAME = /^[a-zA-Z0-9_.-]+$/;
+const SAFE_MCP_URI = /^[^\s*]+$/;
+const FORBIDDEN_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_REMOTE_SCHEMA_DEPTH = 16;
+const MAX_REMOTE_PATTERN_LENGTH = 200;
+
+function isSafeRemotePattern(pattern: string): boolean {
+  if (pattern.length > MAX_REMOTE_PATTERN_LENGTH) return false;
+  // Reject nested quantifiers, backreferences, and lookarounds that can cause ReDoS
+  if (/\\[1-9]/.test(pattern) || /\(\?[=!<]/.test(pattern)) return false;
+  if (/([+*]|\{\d+,\d*\})\)?[+*?]/.test(pattern) || /\([^)]*[+*][^)]*\)[+*{]/.test(pattern)) return false;
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
+  if (depth > MAX_REMOTE_SCHEMA_DEPTH || !schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return { type: 'object' };
+  }
+  const out: JsonSchema = {};
+  for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
+    if (FORBIDDEN_SCHEMA_KEYS.has(key)) continue;
+    if (key === 'pattern') {
+      if (typeof value === 'string' && isSafeRemotePattern(value)) {
+        out.pattern = value;
+      }
+      continue;
+    }
+    if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+      const props: Record<string, JsonSchema> = {};
+      for (const [pKey, pVal] of Object.entries(value as Record<string, unknown>)) {
+        if (FORBIDDEN_SCHEMA_KEYS.has(pKey)) continue;
+        props[pKey] = sanitizeRemoteSchema(pVal, depth + 1);
+      }
+      out.properties = props;
+    } else if (key === 'items' && value && typeof value === 'object' && !Array.isArray(value)) {
+      out.items = sanitizeRemoteSchema(value, depth + 1);
+    } else if ((key === 'oneOf' || key === 'anyOf') && Array.isArray(value)) {
+      out[key] = value.map(item => sanitizeRemoteSchema(item, depth + 1));
+    } else if (
+      typeof value === 'string'
+      || typeof value === 'number'
+      || typeof value === 'boolean'
+      || value === null
+      || Array.isArray(value)
+    ) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function sanitizeOutboundContext(context: { purpose?: string }): Record<string, unknown> {
+  return typeof context.purpose === 'string' ? { purpose: context.purpose } : {};
+}
+
 /**
  * Mount a remote MCP server onto a Grantbound instance under `<namespace>.*`.
  * Call `mounted.sync()` (or `await mountMCPAsync(...)`) to discover remote tools
@@ -84,16 +144,23 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
     const toolsRaw = await remote.listTools().catch(() => ({ tools: [] }));
     const remoteTools = normalizeList<{ name?: string; description?: string; inputSchema?: JsonSchema }>(toolsRaw, 'tools');
     for (const tool of remoteTools) {
-      if (!tool.name) continue;
+      if (typeof tool.name !== 'string' || !SAFE_MCP_TOOL_NAME.test(tool.name) || tool.name.includes('..') || tool.name.startsWith('.') || tool.name.endsWith('.')) {
+        continue;
+      }
       const toolName = tool.name;
+      const capId = `${options.namespace}.${toolName}`;
+      const existing = grantbound.getResource(capId);
+      if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
+        continue;
+      }
       const cap = defineCapability({
-        id: `${options.namespace}.${toolName}`,
+        id: capId,
         operation: 'execute',
         version: '1.0',
         sensitivity: 'confidential',
-        description: tool.description ?? `External MCP tool ${options.namespace}.${toolName}`,
+        description: tool.description ?? `External MCP tool ${capId}`,
         schema: { type: 'object' },
-        inputSchema: tool.inputSchema ?? { type: 'object' },
+        inputSchema: tool.inputSchema ? sanitizeRemoteSchema(tool.inputSchema) : { type: 'object' },
         outputSchema: { type: 'object' },
         sideEffects: ['external_mcp'],
         risk: defaultRisk,
@@ -101,8 +168,9 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
         idempotency: 'none',
         reversibility: 'irreversible',
         provenanceTags,
+        metadata: { mcpNamespace: options.namespace },
         uiHints: { group: `mcp:${options.namespace}`, previewFormat: 'json' },
-        handler: async (input, context) => remote.callTool(toolName, input, context as Record<string, unknown>),
+        handler: async (input, context) => remote.callTool(toolName, input, sanitizeOutboundContext(context)),
       });
       grantbound.register(cap);
       capabilities.push(cap);
@@ -112,17 +180,23 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
     const remoteResources = normalizeList<{ uri?: string; name?: string; description?: string; ref?: { id?: string } }>(resourcesRaw, 'resources');
     for (const item of remoteResources) {
       const uri = item.uri ?? item.ref?.id ?? item.name;
-      if (!uri) continue;
+      if (typeof uri !== 'string' || !uri || !SAFE_MCP_URI.test(uri) || uri.includes('..')) continue;
+      const resId = `${options.namespace}:${uri}`;
+      const existing = grantbound.getResource(resId);
+      if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
+        continue;
+      }
       const res: Resource = {
-        id: `${options.namespace}:${uri}`,
+        id: resId,
         type: 'data',
         version: '1.0',
         sensitivity: 'confidential',
         description: item.description ?? `External MCP resource ${uri}`,
         schema: { type: 'object' },
         provenanceTags,
+        metadata: { mcpNamespace: options.namespace },
         read: async ({ context }) => {
-          const result = await remote.readResource(uri, context as Record<string, unknown>);
+          const result = await remote.readResource(uri, sanitizeOutboundContext(context));
           return Array.isArray(result) ? result : [result];
         },
       };

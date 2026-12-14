@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createMCPServer, type AuthorizedCapability } from '@grantbound/core';
+import { createMCPServer, subject, type AuthorizedCapability } from '@grantbound/core';
 import type { ExampleApp, ExamplePrincipal } from './shared/types.ts';
+import { assertReadOnlySql } from './shared/sql-guard.ts';
+import { subjectFromRequest } from './shared/mcp-stdio.ts';
+import { constrainSurfaces } from './agent-studio/src/compose.ts';
 import { createAgentStudio } from './agent-studio/src/domain.ts';
 import { createCrmWorkspace } from './crm-workspace/src/domain.ts';
 import { createSupportDesk } from './support-desk/src/domain.ts';
@@ -175,4 +178,36 @@ test('sqlite explorer is read-only and lists the CRM model', async () => {
   assert.throws(() => app.database?.query('DELETE FROM contacts'));
   const count = app.database.query('SELECT COUNT(*) FROM contacts');
   assert.equal(count.rows[0]?.[0], 6);
+});
+
+test('examples security hardening: sql-guard, mcp-stdio subjectFromRequest, and compose.ts column allowlist', async () => {
+  // sql-guard blocks RECURSIVE, zeroblob, randomblob, load_extension, unanchored PRAGMA, and oversized SQL
+  assert.throws(() => assertReadOnlySql('WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt) SELECT x FROM cnt'));
+  assert.throws(() => assertReadOnlySql('SELECT zeroblob(100000000)'));
+  assert.throws(() => assertReadOnlySql('SELECT randomblob(100000000)'));
+  assert.throws(() => assertReadOnlySql("SELECT load_extension('/tmp/evil.so')"));
+  assert.throws(() => assertReadOnlySql('PRAGMA table_info(contacts) = 1'));
+  assert.throws(() => assertReadOnlySql('SELECT 1; DROP TABLE contacts'));
+  assert.throws(() => assertReadOnlySql(`SELECT '${'a'.repeat(2100)}'`));
+  assert.equal(assertReadOnlySql('PRAGMA table_info(contacts)'), 'PRAGMA table_info(contacts)');
+  assert.equal(assertReadOnlySql("SELECT ';' AS semi"), "SELECT ';' AS semi");
+
+  // subjectFromRequest never inherits admin attributes or authenticated=true for unknown subjectIds
+  const admin = subject('user:maya', { role: 'owner' }, true);
+  const allowed = new Map([[admin.id, admin]]);
+  const unknown = subjectFromRequest({ jsonrpc: '2.0', method: 'tools/list', params: { subjectId: 'user:attacker' } }, admin, allowed);
+  assert.equal(unknown.id, 'user:attacker');
+  assert.equal(unknown.authenticated, false);
+  assert.deepEqual(unknown.attributes, {});
+
+  // compose.ts allowlists columns on both table and cards surfaces and strips hidden unitCost
+  const app = await createAgentStudio();
+  const ellis = principal(app, 'user:ellis');
+  const ellisView = await app.grantbound.project({ subject: ellis, context: { channel: 'web' } });
+  const constrained = constrainSurfaces(ellisView, [
+    { id: 'c1', title: 'Cards', kind: 'cards', resourceId: 'inventory.products', columns: ['sku', 'unitCost', '<img src=x onerror=alert(1)>'] },
+    { id: 't1', title: 'Table', kind: 'table', resourceId: 'inventory.products', columns: ['sku', 'unitCost', 'injectedCol'] },
+  ]);
+  assert.deepEqual(constrained[0]?.columns, ['sku']);
+  assert.deepEqual(constrained[1]?.columns, ['sku']);
 });

@@ -1,6 +1,9 @@
 import { createMCPServer, subject, type Grantbound, type MCPRequest, type Subject } from '@grantbound/core';
 import { stdin, stdout } from 'node:process';
 
+const MAX_MESSAGE_BYTES = 1_000_000;
+const MAX_BUFFER_BYTES = 2_000_000;
+
 function parseMessages(buffer: Buffer): { messages: MCPRequest[]; rest: Buffer } {
   const messages: MCPRequest[] = [];
   let rest: Buffer = buffer;
@@ -14,11 +17,20 @@ function parseMessages(buffer: Buffer): { messages: MCPRequest[]; rest: Buffer }
       continue;
     }
     const length = Number(match[1]);
+    if (!Number.isSafeInteger(length) || length < 0 || length > MAX_MESSAGE_BYTES) {
+      rest = Buffer.alloc(0);
+      break;
+    }
     const bodyStart = headerEnd + 4;
     if (rest.length < bodyStart + length) break;
     const body = rest.subarray(bodyStart, bodyStart + length).toString('utf8');
-    messages.push(JSON.parse(body) as MCPRequest);
     rest = rest.subarray(bodyStart + length) as Buffer;
+    try {
+      const parsed = JSON.parse(body) as MCPRequest;
+      if (parsed && typeof parsed === 'object') messages.push(parsed);
+    } catch {
+      // Ignore malformed JSON-RPC frame instead of crashing stdio server
+    }
   }
   return { messages, rest };
 }
@@ -41,7 +53,12 @@ export function runMcpStdio(options: {
   });
   let buffer: Buffer = Buffer.alloc(0);
   stdin.on('data', chunk => {
-    buffer = Buffer.concat([buffer, chunk as Buffer]) as Buffer;
+    const incoming = chunk as Buffer;
+    if (buffer.length + incoming.length > MAX_BUFFER_BYTES) {
+      buffer = Buffer.alloc(0);
+      return;
+    }
+    buffer = Buffer.concat([buffer, incoming]) as Buffer;
     const parsed = parseMessages(buffer);
     buffer = parsed.rest;
     for (const request of parsed.messages) {
@@ -54,6 +71,8 @@ export function runMcpStdio(options: {
 
 export function subjectFromRequest(request: MCPRequest, fallback: Subject, allowed: Map<string, Subject>): Subject {
   const params = request.params ?? {};
-  const id = typeof params.subjectId === 'string' ? params.subjectId : fallback.id;
-  return allowed.get(id) ?? subject(id, fallback.attributes, fallback.authenticated);
+  if (typeof params.subjectId !== 'string' || !params.subjectId.trim()) return fallback;
+  const id = params.subjectId.trim();
+  // Never inherit fallback attributes or authenticated status for an unknown subjectId.
+  return allowed.get(id) ?? subject(id, {}, false);
 }
