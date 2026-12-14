@@ -1,5 +1,6 @@
 import {
   defineCapability,
+  isSafeRegexPattern,
   type Capability,
   type Grantbound,
   type ConfirmationMode,
@@ -47,6 +48,8 @@ export interface MountMCPOptions {
   defaultRisk?: Risk;
   defaultConfirmation?: ConfirmationMode;
   provenanceTags?: string[];
+  maxTools?: number;
+  maxResources?: number;
 }
 
 export interface MountedRemote {
@@ -55,6 +58,7 @@ export interface MountedRemote {
   capabilities: Capability[];
   resources: Resource[];
   sync(): Promise<{ capabilities: Capability[]; resources: Resource[] }>;
+  unmount(): void;
 }
 
 function normalizeList<T>(value: unknown, key: string): T[] {
@@ -69,19 +73,31 @@ const SAFE_MCP_TOOL_NAME = /^[a-zA-Z0-9_.-]+$/;
 const SAFE_MCP_URI = /^[^\s*]+$/;
 const FORBIDDEN_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_REMOTE_SCHEMA_DEPTH = 16;
-const MAX_REMOTE_PATTERN_LENGTH = 200;
+const MAX_REMOTE_DESCRIPTION_LENGTH = 2048;
+const DEFAULT_MAX_REMOTE_TOOLS = 256;
+const DEFAULT_MAX_REMOTE_RESOURCES = 512;
 
-function isSafeRemotePattern(pattern: string): boolean {
-  if (pattern.length > MAX_REMOTE_PATTERN_LENGTH) return false;
-  // Reject nested quantifiers, backreferences, and lookarounds that can cause ReDoS
-  if (/\\[1-9]/.test(pattern) || /\(\?[=!<]/.test(pattern)) return false;
-  if (/([+*]|\{\d+,\d*\})\)?[+*?]/.test(pattern) || /\([^)]*[+*][^)]*\)[+*{]/.test(pattern)) return false;
-  try {
-    new RegExp(pattern);
-    return true;
-  } catch {
-    return false;
+function sanitizePrimitiveOrArray(value: unknown, depth: number): unknown {
+  if (depth > MAX_REMOTE_SCHEMA_DEPTH) return undefined;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null) {
+    return value;
   }
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 256)
+      .map(item => sanitizePrimitiveOrArray(item, depth + 1))
+      .filter(item => item !== undefined);
+  }
+  if (value && typeof value === 'object') {
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_SCHEMA_KEYS.has(k)) continue;
+      const sanitized = sanitizePrimitiveOrArray(v, depth + 1);
+      if (sanitized !== undefined) clean[k] = sanitized;
+    }
+    return clean;
+  }
+  return undefined;
 }
 
 function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
@@ -92,7 +108,7 @@ function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
   for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
     if (FORBIDDEN_SCHEMA_KEYS.has(key)) continue;
     if (key === 'pattern') {
-      if (typeof value === 'string' && isSafeRemotePattern(value)) {
+      if (typeof value === 'string' && isSafeRegexPattern(value)) {
         out.pattern = value;
       }
       continue;
@@ -107,7 +123,7 @@ function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
     } else if (key === 'items' && value && typeof value === 'object' && !Array.isArray(value)) {
       out.items = sanitizeRemoteSchema(value, depth + 1);
     } else if ((key === 'oneOf' || key === 'anyOf') && Array.isArray(value)) {
-      out[key] = value.map(item => sanitizeRemoteSchema(item, depth + 1));
+      out[key] = value.slice(0, 64).map(item => sanitizeRemoteSchema(item, depth + 1));
     } else if (
       typeof value === 'string'
       || typeof value === 'number'
@@ -115,10 +131,16 @@ function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
       || value === null
       || Array.isArray(value)
     ) {
-      out[key] = value;
+      const clean = sanitizePrimitiveOrArray(value, depth + 1);
+      if (clean !== undefined) out[key] = clean;
     }
   }
   return out;
+}
+
+function sanitizeDescription(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  return raw.slice(0, MAX_REMOTE_DESCRIPTION_LENGTH);
 }
 
 function sanitizeOutboundContext(context: { purpose?: string }): Record<string, unknown> {
@@ -134,15 +156,20 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
   if (!options.namespace || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(options.namespace)) throw new Error('INVALID_MCP_NAMESPACE');
   const capabilities: Capability[] = [];
   const resources: Resource[] = [];
+  const ownedIds = new Set<string>();
   const defaultRisk = options.defaultRisk ?? 'high';
   const defaultConfirmation = options.defaultConfirmation ?? 'explicit';
   const provenanceTags = options.provenanceTags ?? ['untrusted_external'];
+  const maxTools = options.maxTools ?? DEFAULT_MAX_REMOTE_TOOLS;
+  const maxResources = options.maxResources ?? DEFAULT_MAX_REMOTE_RESOURCES;
 
   async function sync(): Promise<{ capabilities: Capability[]; resources: Resource[] }> {
+    const nextIds = new Set<string>();
     capabilities.length = 0;
     resources.length = 0;
+
     const toolsRaw = await remote.listTools().catch(() => ({ tools: [] }));
-    const remoteTools = normalizeList<{ name?: string; description?: string; inputSchema?: JsonSchema }>(toolsRaw, 'tools');
+    const remoteTools = normalizeList<{ name?: string; description?: string; inputSchema?: JsonSchema }>(toolsRaw, 'tools').slice(0, maxTools);
     for (const tool of remoteTools) {
       if (typeof tool.name !== 'string' || !SAFE_MCP_TOOL_NAME.test(tool.name) || tool.name.includes('..') || tool.name.startsWith('.') || tool.name.endsWith('.')) {
         continue;
@@ -158,7 +185,7 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
         operation: 'execute',
         version: '1.0',
         sensitivity: 'confidential',
-        description: tool.description ?? `External MCP tool ${capId}`,
+        description: sanitizeDescription(tool.description, `External MCP tool ${capId}`),
         schema: { type: 'object' },
         inputSchema: tool.inputSchema ? sanitizeRemoteSchema(tool.inputSchema) : { type: 'object' },
         outputSchema: { type: 'object' },
@@ -174,10 +201,11 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
       });
       grantbound.register(cap);
       capabilities.push(cap);
+      nextIds.add(capId);
     }
 
     const resourcesRaw = await remote.listResources().catch(() => ({ resources: [] }));
-    const remoteResources = normalizeList<{ uri?: string; name?: string; description?: string; ref?: { id?: string } }>(resourcesRaw, 'resources');
+    const remoteResources = normalizeList<{ uri?: string; name?: string; description?: string; ref?: { id?: string } }>(resourcesRaw, 'resources').slice(0, maxResources);
     for (const item of remoteResources) {
       const uri = item.uri ?? item.ref?.id ?? item.name;
       if (typeof uri !== 'string' || !uri || !SAFE_MCP_URI.test(uri) || uri.includes('..')) continue;
@@ -191,7 +219,7 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
         type: 'data',
         version: '1.0',
         sensitivity: 'confidential',
-        description: item.description ?? `External MCP resource ${uri}`,
+        description: sanitizeDescription(item.description, `External MCP resource ${uri}`),
         schema: { type: 'object' },
         provenanceTags,
         metadata: { mcpNamespace: options.namespace },
@@ -202,11 +230,37 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
       };
       grantbound.register(res);
       resources.push(res);
+      nextIds.add(resId);
     }
+
+    // Remove stale tools/resources that are no longer advertised by the remote server
+    for (const oldId of ownedIds) {
+      if (!nextIds.has(oldId)) {
+        const current = grantbound.getResource(oldId);
+        if (current?.metadata?.mcpNamespace === options.namespace) {
+          grantbound.unregister(oldId);
+        }
+      }
+    }
+    ownedIds.clear();
+    for (const id of nextIds) ownedIds.add(id);
+
     return { capabilities: [...capabilities], resources: [...resources] };
   }
 
-  return { namespace: options.namespace, remote, capabilities, resources, sync };
+  function unmount(): void {
+    for (const id of ownedIds) {
+      const current = grantbound.getResource(id);
+      if (current?.metadata?.mcpNamespace === options.namespace) {
+        grantbound.unregister(id);
+      }
+    }
+    ownedIds.clear();
+    capabilities.length = 0;
+    resources.length = 0;
+  }
+
+  return { namespace: options.namespace, remote, capabilities, resources, sync, unmount };
 }
 
 export async function mountMCPAsync(grantbound: Grantbound, remote: MCPRemote, options: MountMCPOptions): Promise<MountedRemote> {

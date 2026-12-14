@@ -106,6 +106,7 @@ function toMethod(command: string[]): { method: string; extra: Record<string, un
   if (head === 'resources' && sub === 'read') return { method: 'resources/read', extra: { uri: rest[0] } };
   if (head === 'resources' && sub === 'templates') return { method: 'resources/templates/list', extra: {} };
   if (head === 'tools' && sub === 'list') return { method: 'tools/list', extra: {} };
+  if (head === 'tools' && sub === 'prepare') return { method: 'tools/prepare', extra: { name: rest[0] } };
   if (head === 'tools' && sub === 'call') return { method: 'tools/call', extra: { name: rest[0] } };
   if (head === 'prompts' && sub === 'list') return { method: 'prompts/list', extra: {} };
   if (head === 'prompts' && sub === 'get') return { method: 'prompts/get', extra: { name: rest[0] } };
@@ -121,14 +122,17 @@ export async function loadGrantboundCliHost(modulePath: string): Promise<Grantbo
 }
 
 export function createGrantboundCli(host: GrantboundCliHost) {
-  const server = createMCPServer({
-    grantbound: host.grantbound,
-    name: host.name ?? 'grantbound-cli',
-    authenticate: host.authenticate,
-    prompts: host.prompts,
-  });
+  let cachedServer: ReturnType<typeof createMCPServer> | undefined;
   return {
-    server,
+    get server() {
+      cachedServer ??= createMCPServer({
+        grantbound: host.grantbound,
+        name: host.name ?? 'grantbound-cli',
+        authenticate: host.authenticate,
+        prompts: host.prompts,
+      });
+      return cachedServer;
+    },
     async run(argv: string[], write: (text: string) => void = text => process.stdout.write(text)): Promise<GrantboundCliResult> {
       return runGrantboundCli({ ...host, argv, write });
     },
@@ -150,17 +154,28 @@ export async function runGrantboundCli(options: GrantboundCliOptions): Promise<G
     const host = options.grantbound ? options : parsed.host ? await loadGrantboundCliHost(parsed.host) : options;
     if (!host.grantbound) throw new Error('Provide --host <module> or pass { grantbound } to runGrantboundCli');
     const { method, extra } = toMethod(parsed.command);
-    if ((method === 'resources/read' || method === 'tools/call' || method === 'prompts/get') && !extra.name && !extra.uri) {
+    if ((method === 'resources/read' || method === 'tools/call' || method === 'tools/prepare' || method === 'prompts/get') && !extra.name && !extra.uri) {
       throw new Error(`${method} requires a name or uri argument`);
     }
+    const purpose = typeof parsed.purpose === 'string'
+      ? parsed.purpose
+      : typeof parsed.context.purpose === 'string'
+        ? parsed.context.purpose
+        : undefined;
     const context: Record<string, unknown> = {
       ...parsed.context,
-      purpose: parsed.purpose ?? parsed.context.purpose,
+      purpose,
       channel: parsed.context.channel ?? 'cli',
     };
     const capabilityName = typeof extra.name === 'string' ? extra.name : undefined;
     const confirmation: Confirmation | undefined = parsed.confirm && parsed.subjectId && capabilityName
-      ? { inputHash: host.grantbound.confirmationHash(capabilityName, parsed.args), confirmedBy: parsed.subjectId }
+      ? {
+          inputHash: host.grantbound.confirmationHash(capabilityName, parsed.args, undefined, {
+            subjectId: parsed.subjectId,
+            ...(purpose !== undefined ? { purpose } : {}),
+          }),
+          confirmedBy: parsed.subjectId,
+        }
       : undefined;
     const request: MCPRequest = {
       jsonrpc: '2.0',
