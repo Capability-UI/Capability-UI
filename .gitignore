@@ -9,3 +9,11 @@ examples/node_modules/
 examples/**/.venv/
 examples/**/.env
 examples/**/data/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+python/build/
+python/dist/
+python/src/*.egg-info/
+python/.venv/
+

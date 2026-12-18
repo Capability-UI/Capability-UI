@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "grantbound"
+version = "0.5.0"
+description = "Agent-neutral capability, policy, projection, and guarded execution core for generative interfaces."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+keywords = ["authorization", "capabilities", "generative-ui", "cli", "policy", "mcp"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+grantbound = "grantbound.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Grantbound/grantbound#readme"
+Repository = "https://github.com/Grantbound/grantbound.git"
+Issues = "https://github.com/Grantbound/grantbound/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+grantbound = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
