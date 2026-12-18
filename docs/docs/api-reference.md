@@ -1,12 +1,12 @@
 ---
 id: api-reference
 title: API reference
-description: Public exports in @grantbound/core.
+description: Public exports in @grantbound/core (TypeScript) and grantbound (Python).
 ---
 
 # API reference
 
-The TypeScript declarations in `src/index.ts` are the source of truth. This page groups the public exports by responsibility.
+The TypeScript declarations in `src/index.ts` and the Python exports in `python/src/grantbound/__init__.py` are the source of truth. This page groups the public exports by responsibility.
 
 ## Main runtime
 
@@ -89,6 +89,15 @@ import {
 - `GRANTBOUND_POSTGRES_SCHEMA` + `PostgresPersistence` + `sql/001_grantbound_initial.sql` provide full PostgreSQL persistence parity with `pg.Pool.connect()` transaction support.
 - `IdentityAdapter`, `ResourceAdapter`, `ExecutionAdapter`, `PolicyAdapter`, and `RendererAdapter<T>` describe host integration boundaries.
 
+## TypeScript and Python parity
+
+Every runtime method, helper, persistence class, MCP/WebMCP bridge, and CLI entry point listed above has a 1:1 counterpart in the zero-dependency Python 3.11+ package (`grantbound`):
+
+- **Naming convention:** TypeScript `camelCase` methods and fields map directly to Python `snake_case` (for example, `denyByDefault` -> `deny_by_default`, `defineCapability` -> `define_capability`, `openNodeSqlite` -> `open_sqlite`, `createMCPServer` -> `create_mcp_server`, `verifyReceiptChain` -> `verify_receipt_chain`, `from` -> `from_subject`, `to` -> `to_subject`).
+- **Wire compatibility:** Python dataclasses expose `.to_dict()` and `.from_dict()` using the exact camelCase wire format of `@grantbound/core`, and dicts with camelCase keys are accepted wherever typed inputs are expected.
+- **Sync and async callbacks:** Resource `read` functions, capability `handler` callbacks, conditions, and MCP auth hooks can be either synchronous functions or `async def` coroutines in Python.
+- **Full guide:** See the [Python SDK guide](./build/python-sdk) for installation, persistence, MCP, CLI, and cross-language interoperability details.
+
 ## TypeScript imports
 
-The package is ESM. Use `.js` extensions for relative imports in compiled TypeScript and import public types with `type` when your compiler settings require it.
+The npm package is ESM. Use `.js` extensions for relative imports in compiled TypeScript and import public types with `type` when your compiler settings require it.

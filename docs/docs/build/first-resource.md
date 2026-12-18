@@ -13,7 +13,7 @@ import TabItem from '@theme/TabItem';
 A data resource describes what can be read. Its `read` function is the adapter boundary between Grantbound and your application service. Registering the handler is host code. Discovering and reading it is the same operation over Grantbound, MCP, or the CLI.
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 import { Grantbound, subject, type Resource } from '@grantbound/core';
@@ -52,6 +52,53 @@ const tickets: Resource = {
 };
 
 grantbound.register(tickets);
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import Grantbound, Resource, subject
+
+grantbound = Grantbound()
+analyst = subject("user:maya", {"role": "analyst", "workspace": "acme"})
+
+
+def read_tickets(req: dict) -> list[dict]:
+    query = req.get("query") or {}
+    fields = req.get("fields") or []
+    rows = [
+        {"id": "ticket-1", "subject": "Renewal question", "status": "open", "internalNotes": "Escalated"},
+        {"id": "ticket-2", "subject": "Invoice copy", "status": "closed", "internalNotes": "Private billing note"},
+    ]
+    filtered = [r for r in rows if not query.get("status") or r["status"] == query["status"]]
+    if not fields:
+        return filtered
+    return [{k: r[k] for k in fields if k in r} for r in filtered]
+
+
+tickets = Resource(
+    id="support.tickets",
+    type="data",
+    version="2025-01",
+    sensitivity="confidential",
+    owner="service:support",
+    schema={
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "subject": {"type": "string"},
+                "status": {"type": "string"},
+                "internalNotes": {"type": "string"},
+            },
+        },
+    },
+    read=read_tickets,
+)
+
+grantbound.register(tickets)
 ```
 
 </TabItem>
@@ -112,7 +159,7 @@ The MCP and CLI tabs assume Stage 1 exposed `workspace.addResource`. The handler
 ## Allow discovery and reads separately
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 grantbound.policy.allow({
@@ -153,6 +200,53 @@ const result = await grantbound.read({
 console.log(available.map(item => item.ref.id));
 console.log(result.items); // internalNotes is removed by the obligation
 console.log(result.receiptId);
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import redact
+
+grantbound.policy.allow(
+    id="analyst-discover-tickets",
+    principal={"id": analyst.id},
+    operation="discover",
+    resource={"id": tickets.id},
+    scope={"workspace": "acme"},
+    priority=10,
+)
+
+grantbound.policy.allow(
+    id="analyst-read-ticket-summary",
+    principal={"id": analyst.id},
+    operation="read",
+    resource={"id": tickets.id},
+    scope={"workspace": "acme"},
+    obligations=[redact(["internalNotes"])],
+    priority=10,
+)
+
+available = await grantbound.discover(
+    subject=analyst,
+    scope={"workspace": "acme"},
+    purpose="support-review",
+    context={"workspace": "acme", "purpose": "support-review"},
+)
+
+result = await grantbound.read(
+    subject=analyst,
+    resource=tickets.id,
+    query={"status": "open"},
+    fields=["id", "subject", "status", "internalNotes"],
+    scope={"workspace": "acme"},
+    purpose="support-review",
+    context={"workspace": "acme", "purpose": "support-review"},
+)
+
+print([item.ref.id for item in available])
+print(result.items)  # internalNotes is removed by the obligation
+print(result.receipt_id)
 ```
 
 </TabItem>

@@ -12,7 +12,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Build with Grantbound',
-      items: ['build/installation', 'build/from-zero-to-production', 'build/first-resource', 'build/read-data', 'build/execute-action', 'build/generative-ui', 'build/examples'],
+      items: ['build/installation', 'build/python-sdk', 'build/from-zero-to-production', 'build/first-resource', 'build/read-data', 'build/execute-action', 'build/generative-ui', 'build/examples'],
     },
     {
       type: 'category',

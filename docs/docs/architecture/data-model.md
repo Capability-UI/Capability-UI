@@ -5,11 +5,56 @@ sidebar_label: Data model
 description: Map Grantbound subjects, resources, capabilities, policies, grants, decisions, and receipts to relational tables.
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Grantbound data model
 
-The current package is an in-memory reference runtime. It stores resources, capabilities, policies, delegations, subscriptions, and prepared decisions inside one `Grantbound` instance. It does **not** turn TypeScript objects into SQL automatically.
+Both the TypeScript (`@grantbound/core`) and Python (`grantbound`) SDKs ship with built-in SQLite (`SqliteGrantboundPersistence`) and PostgreSQL (`PostgresPersistence`) persistence stores using the exact same relational schema and JSON serialization format. A SQLite database or PostgreSQL schema populated by Node.js can be hydrated and verified directly by Python, and vice versa.
 
-For a production deployment, your application needs a persistence layer that maps those objects to tables and loads the current policy/resource state into the authorization boundary. This page defines one PostgreSQL model and shows the repository boundary around it.
+## Built-in persistence (SQLite and PostgreSQL)
+
+<Tabs groupId="surface">
+<TabItem value="grantbound" label="TypeScript">
+
+```ts
+import {
+  Grantbound,
+  SqliteGrantboundPersistence,
+  openNodeSqlite,
+} from '@grantbound/core';
+
+const handle = openNodeSqlite('./grantbound.sqlite');
+const persistence = new SqliteGrantboundPersistence(handle);
+await persistence.init();
+
+const grantbound = new Grantbound({ persistence, confirmationKey: process.env.GB_CONFIRM_KEY });
+await grantbound.hydrate();
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+import os
+from grantbound import (
+    Grantbound,
+    SqliteGrantboundPersistence,
+    open_sqlite,
+)
+
+handle = open_sqlite("./grantbound.sqlite")
+persistence = SqliteGrantboundPersistence(handle)
+await persistence.init()
+
+grantbound = Grantbound(persistence=persistence, confirmation_key=os.environ.get("GB_CONFIRM_KEY"))
+await grantbound.hydrate()
+```
+
+</TabItem>
+</Tabs>
+
+For custom repositories or bespoke database schemas, the sections below explain the domain model, PostgreSQL schema, versioning, and transaction boundaries in detail.
 
 ## Domain objects and relationships
 
@@ -317,8 +362,3 @@ Use separate transactions for separate guarantees:
 Start with the tables above in a migration tool such as Prisma Migrate, Drizzle Kit, Knex, Flyway, or plain SQL migrations. Seed a small resource and policy set. Run the Grantbound conformance tests against both the in-memory runtime and the SQL repository. Compare decisions and reason codes before moving traffic.
 
 The important distinction is this: Grantbound defines the authorization semantics. PostgreSQL stores the durable facts. Your application still needs the repository, migration, transaction, cache invalidation, and handler registry that connect those two layers.
-'''
-path=root/'architecture/data-model.md'
-path.parent.mkdir(parents=True,exist_ok=True)
-path.write_text(content)
-print(path)

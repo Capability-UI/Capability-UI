@@ -12,30 +12,31 @@ Grantbound Core (`@grantbound/core`) does not create, host, schedule, or manage 
 
 ## Implementation status
 
-Version `0.5.0` is a dependency-free protocol runtime with an in-memory reference engine, SQLite/PostgreSQL persistence primitives, tamper-evident hash-chained receipts, obligation-only `policy.guardrail()` escalation rules, and a zero-dependency WebMCP bridge. It requires Node.js 22.5 or newer. SQLite is the recommended embedded backend: `openNodeSqlite()` (over Node's built-in `node:sqlite`, no extra dependency), `GRANTBOUND_SQLITE_SCHEMA`, and `SqliteGrantboundPersistence` implement the `GrantboundPersistence` interface; `PostgresPersistence` provides full read/write parity for server deployments. It implements the Grantbound semantic core: resource and capability registration, deterministic fail-closed policy evaluation (`denyOverrides: true` by default), authorized views, field redaction, guarded execution, subject-bound keyed confirmation hashes, single-use action tokens, multi-hop delegation, subscriptions, MCP 2025 JSON-RPC mapping, WebMCP projection, adapter contracts, and hash-chained receipts.
+Version `0.5.0` ships with **zero-dependency reference runtimes in both TypeScript (`@grantbound/core`, Node.js 22.5+) and Python (`grantbound`, Python 3.11+)** with full API, cryptographic, MCP 2025, and SQLite/PostgreSQL interoperability. Both runtimes include an in-memory reference engine, SQLite/PostgreSQL persistence primitives, tamper-evident hash-chained receipts, obligation-only `policy.guardrail()` escalation rules, and a zero-dependency WebMCP bridge. SQLite is the recommended embedded backend (`openNodeSqlite()` in TypeScript over `node:sqlite`, `open_sqlite()` in Python over stdlib `sqlite3`, sharing the exact same `GRANTBOUND_SQLITE_SCHEMA`); `PostgresPersistence` provides full read/write parity for server deployments. Both SDKs produce byte-for-byte identical canonical JSON hashes, HMAC confirmation and approval tokens, and SHA-256 receipt hash chains so TypeScript and Python services can share the same database and verify each other's audit logs.
 
-When `options.persistence` is configured, Grantbound auto-wires `PersistentReceiptSink`, persists declarative policy mutations (`persistPolicies: true`), and provides `hydrate()` and `flushPersistence()`. Authentication, identity proofing, transport hosting, and provider handlers remain host integrations. See [Grantbound data model](docs/docs/architecture/data-model.md) for the SQL schema and repository design.
+When `persistence` is configured, Grantbound auto-wires `PersistentReceiptSink`, persists declarative policy mutations (`persistPolicies` / `persist_policies`), and provides `hydrate()` and `flushPersistence()` / `flush_persistence()`. Authentication, identity proofing, transport hosting, and provider handlers remain host integrations. See [Grantbound data model](docs/docs/architecture/data-model.md) for the SQL schema and repository design, and [Python SDK](docs/docs/build/python-sdk.md) for the Python guide.
 
 ## Implemented features
 
-- Typed resource and capability contracts
+- Typed resource and capability contracts (TypeScript and Python `0.5.0` full parity)
 - Separate `discover`, `inspect`, `read`, `create`, `update`, `delete`, `move`, `execute`, `share`, and `delegate` operations
-- Deny-by-default policy evaluation (`denyByDefault()` alias makes intent explicit)
+- Deny-by-default policy evaluation (`denyByDefault()` / `deny_by_default()` alias makes intent explicit)
 - Fail-closed global `denyOverrides` (explicit `deny` overrides `allow` at any priority by default)
 - Obligation-only `policy.guardrail()` (`effect: 'escalate'`) and `maxCustomPolicyPriority` to enforce system guardrails without widening access
 - Subject matching by ID, role, type, or wildcard
-- Authorized projections for agents, WebMCP (`bindWebMcpContext`), and renderers
+- Authorized projections for agents, WebMCP (`bindWebMcpContext` / `bind_web_mcp_context`), and renderers
 - Schema and side-effect metadata on capabilities with static ReDoS regex validation
-- `prepare()`, `execute()`, and `executeWithResult()` for guarded actions with output redaction and quota enforcement
+- `prepare()`, `execute()`, and `executeWithResult()` / `execute_with_result()` for guarded actions with output redaction and quota enforcement
 - Single-use confirmation binding to `{ capability, operation, input, policyVersion, subjectId, scope, purpose }` plus HMAC approval tokens (`issueApprovalToken` / `verifyApprovalToken`)
 - Field-level `writable` permissions on authorized views
 - `Projector.redact()` to apply field obligations outside the read path
 - Hash-chained, signable receipts (`MemoryReceiptSink`, `PersistentReceiptSink`, `verifyReceiptChain()`) and cross-restart reversal tracking
 - Multi-hop attenuated delegation grants with purpose, expiration, operation, scope, and obligation limits
-- `revokeGrant()` to cascade-revoke descendant grants before expiry (in-memory, SQLite, and PostgreSQL)
+- `revokeGrant()` / `revoke_grant()` to cascade-revoke descendant grants before expiry (in-memory, SQLite, and PostgreSQL)
 - MCP 2025 JSON-RPC profile (`initialize`, `ping`, `tools/prepare`, `tools/call` with `structuredContent`, `resources/templates/list`, `resources/subscribe`, `resources/unsubscribe`)
-- MCP-shaped `grantbound` CLI (`runGrantboundCli`, `createGrantboundCli`) for the same methods from a terminal
+- MCP-shaped `grantbound` CLI (`runGrantboundCli` / `run_grantbound_cli`) for the same methods from a terminal
 - Full SQLite and PostgreSQL persistence parity (`saveResource`, `savePolicy`, `deletePolicy`, `validDuring`, delegation subject attributes, single-statement SQL receipt scrubbing)
+- Cross-language parity verified in CI between Node.js and Python over shared hashes, tokens, and SQLite databases
 - No dependency on an agent framework, UI framework, database, or MCP implementation
 
 ## Learn by example
@@ -46,13 +47,15 @@ Runnable hosts live in [`examples/`](examples/README.md): Meridian (CRM), Clearl
 
 ## Install
 
+### TypeScript / Node.js (`@grantbound/core`)
+
 Install `0.5.0` directly from the public GitHub Release tarball (no token or `.npmrc` required; pass `--allow-remote=all` on npm 12+):
 
 ```bash
 npm i --allow-remote=all https://github.com/Grantbound/grantbound/releases/download/v0.5.0/grantbound-core-0.5.0.tgz
 ```
 
-Or install directly from the public GitHub tag (pass `--allow-git=all` on npm 12+):
+Or install from the public GitHub tag (pass `--allow-git=all` on npm 12+):
 
 ```bash
 npm i --allow-git=all github:Grantbound/grantbound#v0.5.0
@@ -69,6 +72,16 @@ Alternatively, `@grantbound/core` is mirrored on GitHub Packages (`npm.pkg.githu
 ```bash
 npm i @grantbound/core@0.5.0
 ```
+
+### Python (`grantbound`)
+
+Install the zero-dependency Python 3.11+ package directly from the `python/` subdirectory on GitHub (PyPI publishing is coming next):
+
+```bash
+pip install "git+https://github.com/Grantbound/grantbound.git#subdirectory=python"
+```
+
+See [python/README.md](python/README.md) and the [Python SDK guide](docs/docs/build/python-sdk.md) for quickstart examples and API conventions.
 
 Maintainer publish steps: [docs/developer/publishing.md](docs/developer/publishing.md).
 
@@ -206,12 +219,17 @@ The docs cover the complete runtime flow, resource and capability modeling, auth
 ## Development
 
 ```bash
+# TypeScript (@grantbound/core)
 npm install
 npm test       # build and run the Node test suite
 npm run check  # TypeScript type check without emitting files
 npm run build  # emit dist/ and declaration files
+
+# Python (grantbound)
+pip install -e "./python[dev]"
+pytest -v python/tests  # runs unit, hardening, and Node<->Python cross-language parity tests
 ```
 
-Requirements: Node.js 22.5 or newer (see `.nvmrc`). Authentication and identity proofing remain host responsibilities. Persistent policy and receipt stores, production transport deployment, and framework-specific renderers or agent-runtime adapters can be supplied through the exported interfaces.
+Requirements: Node.js 22.5 or newer (see `.nvmrc`) for TypeScript, and Python 3.11 or newer for Python. Authentication and identity proofing remain host responsibilities. Persistent policy and receipt stores, production transport deployment, and framework-specific renderers or agent-runtime adapters can be supplied through the exported interfaces.
 
-Set `confirmationKey` on `Grantbound` so confirmation hashes are HMAC-SHA256. Plain SHA-256 is only a fallback when no key is configured and is weak for short inputs. See [CHANGELOG](CHANGELOG.md) for 0.3.0 host migration notes.
+Set `confirmationKey` / `confirmation_key` on `Grantbound` so confirmation hashes are HMAC-SHA256. Plain SHA-256 is only a fallback when no key is configured and is weak for short inputs. See [CHANGELOG](CHANGELOG.md) for migration notes.

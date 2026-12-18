@@ -2,7 +2,7 @@
 id: installation
 title: Install Grantbound
 sidebar_label: Installation
-description: Install the TypeScript package and verify the toolchain.
+description: Install the TypeScript or Python package and verify the toolchain.
 ---
 
 import Tabs from '@theme/Tabs';
@@ -10,7 +10,10 @@ import TabItem from '@theme/TabItem';
 
 # Install Grantbound
 
-Grantbound is distributed as a TypeScript package with no runtime dependency on a UI library, database, MCP SDK, or agent framework.
+Grantbound Core is distributed as zero-dependency **TypeScript** (`@grantbound/core`) and **Python** (`grantbound`) packages with no runtime dependency on a UI library, database, MCP SDK, or agent framework.
+
+<Tabs groupId="surface">
+<TabItem value="grantbound" label="TypeScript">
 
 Install `0.5.0` directly from the public GitHub Release tarball (no token or `.npmrc` required; pass `--allow-remote=all` on npm 12+):
 
@@ -36,14 +39,35 @@ If you prefer GitHub Packages (`npm.pkg.github.com`), GitHub's npm registry requ
 npm i @grantbound/core@0.5.0
 ```
 
+</TabItem>
+<TabItem value="python" label="Python">
+
+Install the zero-dependency Python 3.11+ package directly from the `python/` subdirectory on GitHub (PyPI publishing is coming next):
+
+```bash
+pip install "git+https://github.com/Grantbound/grantbound.git#subdirectory=python"
+```
+
+For local development from a clone of `Grantbound/grantbound`:
+
+```bash
+pip install -e "./python[dev]"
+pytest -v python/tests
+```
+
+See the [Python SDK guide](./python-sdk) for full API conventions and TypeScript interoperability details.
+
+</TabItem>
+</Tabs>
+
 ## Requirements
 
-- Node.js 22.5 or newer
-- TypeScript 5.6 or newer for TypeScript projects
+- **TypeScript:** Node.js 22.5 or newer, TypeScript 5.6 or newer
+- **Python:** Python 3.11 or newer (zero third-party runtime dependencies)
 - A host authentication system
 - A resource adapter for data-backed resources
 
-For a project that compiles ESM TypeScript:
+For a Node.js project that compiles ESM TypeScript:
 
 ```json
 {
@@ -60,10 +84,10 @@ For a project that compiles ESM TypeScript:
 
 ## First verification
 
-Host setup (Grantbound tab) registers policy. After that, discovery is the same request over MCP or the CLI.
+Host setup (TypeScript or Python tab) registers policy. After that, discovery is the same request over MCP or the CLI.
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 // first-grantbound.ts
@@ -89,6 +113,41 @@ const decision = await grantbound.authorize({
 
 console.log(decision.effect, decision.reasonCode);
 // allow ALLOWED
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+# first_grantbound.py
+import asyncio
+from grantbound import Grantbound, subject
+
+
+async def main() -> None:
+    grantbound = Grantbound()
+    user = subject("user:john", {"role": "owner"})
+
+    grantbound.policy.allow(
+        id="john-can-discover",
+        principal={"id": user.id},
+        operation="discover",
+        resource={"id": "workspace.project"},
+        priority=10,
+    )
+
+    decision = await grantbound.authorize(
+        subject=user,
+        operation="discover",
+        resource={"id": "workspace.project"},
+        context={"purpose": "open-dashboard"},
+    )
+
+    print(decision.effect, decision.reason_code)
+    # allow ALLOWED
+
+
+asyncio.run(main())
 ```
 
 </TabItem>

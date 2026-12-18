@@ -15,7 +15,7 @@ Scopes answer “which part of the resource does this permission cover?” A sco
 ## Scope a read to a workspace
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 import { Grantbound, subject, type Resource } from '@grantbound/core';
@@ -38,6 +38,41 @@ const result = await grantbound.read({
   context: { workspace: 'acme', purpose: 'roadmap-review' },
 });
 console.log(result.items);
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import Grantbound, Resource, subject
+
+grantbound = Grantbound()
+analyst = subject("user:maya", {"role": "analyst"})
+notes = Resource(
+    id="workspace.notes",
+    type="data",
+    version="1.0",
+    sensitivity="confidential",
+    schema={"type": "array", "items": {"type": "object"}},
+    read=lambda _req: [{"title": "Roadmap", "workspace": "acme", "private": "salary plan"}],
+)
+grantbound.register(notes)
+grantbound.policy.allow(
+    id="acme-notes",
+    principal={"id": analyst.id},
+    operation="read",
+    resource={"id": notes.id},
+    scope={"workspace": "acme"},
+    priority=10,
+)
+
+result = await grantbound.read(
+    subject=analyst,
+    resource=notes.id,
+    scope={"workspace": "acme"},
+    context={"workspace": "acme", "purpose": "roadmap-review"},
+)
+print(result.items)
 ```
 
 </TabItem>
@@ -73,7 +108,7 @@ A request with `{ workspace: 'other' }` or no scope fails before the adapter res
 ## Redact fields with an obligation
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 grantbound.policy.allow({
@@ -85,6 +120,23 @@ grantbound.policy.allow({
   obligations: [{ type: 'redact', fields: ['private'] }],
   priority: 10,
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import redact
+
+grantbound.policy.allow(
+    id="analyst-no-private-notes",
+    principal={"id": analyst.id},
+    operation="read",
+    resource={"id": notes.id},
+    scope={"workspace": "acme"},
+    obligations=[redact(["private"])],
+    priority=10,
+)
 ```
 
 </TabItem>
@@ -132,7 +184,7 @@ Grantbound applies the obligation recursively, including nested paths such as `c
 Pass a field list to the adapter so the data service can avoid fetching unnecessary columns:
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 const result = await grantbound.read({
@@ -142,6 +194,19 @@ const result = await grantbound.read({
   scope: { workspace: 'acme' },
   context: { workspace: 'acme', purpose: 'roadmap-review' },
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+result = await grantbound.read(
+    subject=analyst,
+    resource="workspace.notes",
+    fields=["title", "workspace"],
+    scope={"workspace": "acme"},
+    context={"workspace": "acme", "purpose": "roadmap-review"},
+)
 ```
 
 </TabItem>

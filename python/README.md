@@ -15,15 +15,17 @@ Zero-dependency Python 3.11+ port of `@grantbound/core` (`0.5.0`) with full API,
 
 ## Installation
 
+Install directly from the `python/` subdirectory on GitHub (PyPI publishing is coming next):
+
 ```bash
-pip install ./python
+pip install "git+https://github.com/Grantbound/grantbound.git#subdirectory=python"
 ```
 
-For development and running tests:
+For local development and running tests from a clone of `Grantbound/grantbound`:
 
 ```bash
 pip install -e "./python[dev]"
-pytest python/tests
+pytest -v python/tests
 ```
 
 ## Quick Start

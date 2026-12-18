@@ -15,7 +15,7 @@ Delegation lets one subject give another subject a bounded ability to execute a 
 ## Issue a grant
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 import { Grantbound, defineCapability, subject } from '@grantbound/core';
@@ -46,6 +46,52 @@ const grant = await grantbound.delegate({
   expiresInMs: 15 * 60 * 1000,
 });
 console.log(grant.id, grant.expiresAt);
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import Grantbound, define_capability, subject
+
+grantbound = Grantbound()
+owner = subject("user:john", {"role": "owner", "workspace": "acme"})
+worker = subject("agent:research-worker", {"role": "worker", "workspace": "acme"})
+
+search_public_sources = define_capability(
+    id="research.search-public",
+    operation="execute",
+    version="1.0",
+    sensitivity="public",
+    schema={"type": "object"},
+    input_schema={"type": "object", "required": ["query"]},
+    output_schema={"type": "array"},
+    side_effects=[],
+    risk="low",
+    confirmation="none",
+    idempotency="supported",
+    reversibility="reversible",
+    handler=lambda inp, _ctx: {"input": inp, "sources": []},
+)
+grantbound.register(search_public_sources)
+
+grantbound.policy.allow(
+    id="owner-may-delegate-search",
+    principal={"id": owner.id},
+    operation="delegate",
+    resource={"id": search_public_sources.id},
+    priority=20,
+)
+
+grant = await grantbound.delegate(
+    from_subject=owner,
+    to_subject=worker,
+    capability=search_public_sources.id,
+    operations=["execute"],
+    purpose="research",
+    expires_in_ms=15 * 60 * 1000,
+)
+print(grant.id, grant.expires_at)
 ```
 
 </TabItem>
@@ -84,12 +130,12 @@ grantbound --host ./dist/setup.js --subject user:john \
 </TabItem>
 </Tabs>
 
-The grant is stored by Grantbound. A host can persist it separately if it needs grants to survive process restarts, then restore equivalent state through its own policy or delegation store.
+The grant is stored by Grantbound (and persisted automatically when a SQLite or PostgreSQL persistence store is configured).
 
 ## Execute with the grant
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 const receipt = await grantbound.execute({
@@ -102,6 +148,22 @@ const receipt = await grantbound.execute({
 });
 
 console.log(receipt.status, receipt.decision.reasonCode);
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+receipt = await grantbound.execute(
+    subject=worker,
+    capability=search_public_sources.id,
+    input={"query": "contract renewal practices"},
+    delegation=grant,
+    purpose="research",
+    context={"purpose": "research"},
+)
+
+print(receipt.status, receipt.decision.reason_code)
 ```
 
 </TabItem>
@@ -151,7 +213,7 @@ The recipient and capability must match the grant. The grant must be stored in t
 A coordinator can issue separate grants to separate workers:
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 const publicSearchGrant = await grantbound.delegate({
@@ -159,6 +221,21 @@ const publicSearchGrant = await grantbound.delegate({
   operations: ['execute'], scope: { domain: 'public' },
   purpose: 'research', expiresInMs: 10 * 60 * 1000,
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+public_search_grant = await grantbound.delegate(
+    from_subject=owner,
+    to_subject=worker,
+    capability=search_public_sources.id,
+    operations=["execute"],
+    scope={"domain": "public"},
+    purpose="research",
+    expires_in_ms=10 * 60 * 1000,
+)
 ```
 
 </TabItem>
@@ -202,4 +279,4 @@ Do not pass the owner’s subject to the worker’s downstream calls. The worker
 
 ## Revocation
 
-The reference implementation checks the grant object stored in memory and its expiration. A production host should maintain a revocation record keyed by grant ID and check it before forwarding a call. Send an `access_removed` event to subscribers when a grant or source permission is revoked.
+Revoke a grant at any time with `revokeGrant(grant.id)` in TypeScript or `await grantbound.revoke_grant(grant.id)` in Python. Revoking a parent grant cascades to all child grants in the delegation chain, persists the revocation when a store is configured, and triggers view invalidation listeners. Send an `access_removed` event to subscribers when a source permission is revoked.

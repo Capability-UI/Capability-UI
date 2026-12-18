@@ -17,7 +17,7 @@ A data read has four distinct inputs: the resource, the subject, the requested s
 Adapters keep database and service code outside Grantbound. Register the resource first, then attach the adapter. The adapter is host-only. The read is the same over Grantbound, MCP, or the CLI.
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 import { Grantbound, subject, type ResourceAdapter } from '@grantbound/core';
@@ -64,6 +64,58 @@ async function loadAccounts(input: unknown): Promise<unknown[]> {
 ```
 
 </TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import Grantbound, Resource, subject
+
+grantbound = Grantbound()
+analyst = subject("user:maya", {"role": "analyst", "workspace": "acme"})
+
+grantbound.register(
+    Resource(
+        id="crm.accounts",
+        type="data",
+        version="1.0",
+        sensitivity="confidential",
+        schema={"type": "array", "items": {"type": "object"}},
+    )
+)
+
+
+class CrmAdapter:
+    resource_id = "crm.accounts"
+
+    async def read(self, request: dict) -> list[dict]:
+        scope = request.get("scope") or {}
+        workspace = str(scope.get("workspace", ""))
+        return [{"id": "acct-1", "name": "Acme", "workspace": workspace, "renewalDate": "2026-11-01"}]
+
+
+grantbound.register_adapter(CrmAdapter())
+grantbound.policy.allow(
+    id="analyst-read-accounts",
+    principal={"id": analyst.id},
+    operation="read",
+    resource={"id": "crm.accounts"},
+    scope={"workspace": "acme"},
+    priority=10,
+)
+
+result = await grantbound.read(
+    subject=analyst,
+    resource="crm.accounts",
+    query={"status": "renewal"},
+    fields=["id", "name", "renewalDate"],
+    scope={"workspace": "acme"},
+    purpose="renewal-review",
+    context={"workspace": "acme", "purpose": "renewal-review"},
+)
+
+print(result.items, result.receipt_id)
+```
+
+</TabItem>
 <TabItem value="mcp" label="MCP">
 
 ```json
@@ -106,7 +158,7 @@ A policy scope is a set of exact required values. If the policy requires `{ work
 Field selection reduces the data returned by the adapter. Redaction obligations remove fields after the adapter returns. Use both. Field selection limits what the data service fetches. Redaction protects against an adapter or client returning more than the policy allows.
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 grantbound.policy.allow({
@@ -118,6 +170,23 @@ grantbound.policy.allow({
   obligations: [{ type: 'redact', fields: ['billing.contact', 'internalScore'] }],
   priority: 10,
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import redact
+
+grantbound.policy.allow(
+    id="analyst-read-public-account-fields",
+    principal={"id": analyst.id},
+    operation="read",
+    resource={"id": "crm.accounts"},
+    scope={"workspace": "acme"},
+    obligations=[redact(["billing.contact", "internalScore"])],
+    priority=10,
+)
 ```
 
 </TabItem>

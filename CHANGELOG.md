@@ -26,6 +26,12 @@ Comprehensive security, policy, persistence, audit-integrity, MCP 2025, and WebM
 - **MCP client and CLI hardening:** Added recursive array schema sanitization, remote tool/resource caps, stale remote unregister on `sync()`, `unmount()`, bounded `MemoryActionTokenService`, and subject/purpose binding in CLI `--confirm`.
 - **Zero-dependency WebMCP bridge:** Exported `projectToWebMcpTools()` and `bindWebMcpContext()` from `src/webmcp.ts` with automatic `AbortController` revocation sync via `subscribeView()`.
 
+### Python Core SDK (`python/`)
+
+- **Zero-dependency Python 3.11+ port (`grantbound` `0.5.0`):** Full 1:1 parity across `runtime`, `persistence` (`open_sqlite`, `SqliteGrantboundPersistence`, `PostgresPersistence`, `migrate_sqlite_grantbound_schema`), `protocol`, `adapters`, `components`, `mcp_client`, `cli`, and `webmcp`.
+- **Cross-language wire and storage interoperability:** Verified in CI against Node.js for byte-for-byte identical canonical JSON/HMAC hashes, two-way approval token verification, and shared SQLite hydration with mixed TypeScript + Python SHA-256 receipt hash chains.
+- **Full test coverage:** All six TypeScript test suites ported to `python/tests/` plus live Node-to-Python parity tests.
+
 ## 0.4.0
 
 First full Grantbound release of `@grantbound/core` from `main`, including protocol upgrades, security hardening, and complete Grantbound naming across the runtime, CLI, SQL schemas, docs, and examples.

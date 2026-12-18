@@ -15,7 +15,7 @@ A Grantbound test suite should test what a caller can learn, what it can propose
 ## Test a denied request first
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 import assert from 'node:assert/strict';
@@ -32,6 +32,36 @@ test('denies an unconfigured read', async () => {
     /GB_NOT_AUTHORIZED:NO_MATCHING_ALLOW/,
   );
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+import pytest
+from grantbound import Grantbound, Resource, subject
+
+@pytest.mark.asyncio
+async def test_denies_an_unconfigured_read():
+    grantbound = Grantbound()
+    user = subject("user:test")
+    grantbound.register(
+        Resource(
+            id="private.data",
+            type="data",
+            version="1",
+            sensitivity="restricted",
+            schema={"type": "array"},
+            read=lambda _req: [{"secret": True}],
+        )
+    )
+
+    with pytest.raises(PermissionError, match=r"GB_NOT_AUTHORIZED:NO_MATCHING_ALLOW"):
+        await grantbound.read(
+            subject=user,
+            resource="private.data",
+            context={"purpose": "test"},
+        )
 ```
 
 </TabItem>
@@ -67,7 +97,7 @@ grantbound --host ./dist/setup.js --subject user:test \
 ## Test the handler boundary
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 test('does not invoke a handler when confirmation is missing', async () => {
@@ -87,6 +117,60 @@ test('does not invoke a handler when confirmation is missing', async () => {
   assert.equal(receipt.decision.reasonCode, 'CONFIRMATION_REQUIRED');
   assert.equal(calls, 0);
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+import pytest
+from grantbound import Grantbound, define_capability, subject
+
+@pytest.mark.asyncio
+async def test_does_not_invoke_handler_when_confirmation_is_missing():
+    grantbound = Grantbound()
+    user = subject("user:test")
+    calls = 0
+
+    async def handler(_inp, _ctx):
+        nonlocal calls
+        calls += 1
+        return {}
+
+    grantbound.register(
+        define_capability(
+            id="dangerous.action",
+            operation="execute",
+            version="1",
+            sensitivity="restricted",
+            schema={"type": "object"},
+            input_schema={"type": "object", "required": ["value"]},
+            output_schema={"type": "object"},
+            side_effects=["Changes production"],
+            risk="critical",
+            confirmation="explicit",
+            idempotency="required",
+            reversibility="irreversible",
+            handler=handler,
+        )
+    )
+    grantbound.policy.allow(
+        id="allow",
+        principal={"id": user.id},
+        operation="execute",
+        resource={"id": "dangerous.action"},
+        priority=10,
+    )
+
+    receipt = await grantbound.execute(
+        subject=user,
+        capability="dangerous.action",
+        input={"value": 1},
+        context={"purpose": "test"},
+    )
+    assert receipt.status == "denied"
+    assert receipt.decision.reason_code == "CONFIRMATION_REQUIRED"
+    assert calls == 0
 ```
 
 </TabItem>
@@ -140,6 +224,8 @@ Test at least these cases:
 - subscriptions close and stop receiving callbacks
 - MCP `tools/list` and `tools/call` use Grantbound decisions
 
-## Property-style checks
+## Property-style and cross-language checks
 
 For canonical hashes, generate equivalent objects with different nested key insertion order and assert the hash matches through `prepare()`. Generate changed leaves and assert the hash differs. For policy precedence, generate a high-priority deny alongside lower-priority allows and assert deny wins.
+
+If your architecture spans both Node.js and Python services, run cross-language conformance checks (see `python/tests/test_cross_language_parity.py` in the repository) to verify that canonical JSON hashes, HMAC confirmation digests, approval tokens, and shared SQLite receipt chains match byte-for-byte across both runtimes.

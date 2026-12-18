@@ -15,7 +15,7 @@ A capability is a typed action with metadata that tells clients what it accepts 
 ## Define the action
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 import { Grantbound, defineCapability, subject } from '@grantbound/core';
@@ -53,12 +53,57 @@ grantbound.register(createTask);
 grantbound.policy.allow({
   id: 'owner-create-task',
   principal: { id: owner.id },
-  operation: 'execute',
+  operation: 'create',
   resource: { id: createTask.id },
   scope: { workspace: 'acme' },
   obligations: [{ type: 'write_receipt' }],
   priority: 10,
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import Grantbound, define_capability, subject, write_receipt
+
+grantbound = Grantbound()
+owner = subject("user:john", {"role": "owner", "workspace": "acme"})
+
+create_task = define_capability(
+    id="tasks.create",
+    operation="create",
+    version="1.0.0",
+    sensitivity="personal",
+    schema={"type": "object", "description": "Create one task in a workspace"},
+    input_schema={
+        "type": "object",
+        "properties": {
+            "title": {"type": "string"},
+            "workspace": {"type": "string"},
+            "dueDate": {"type": "string"},
+        },
+        "required": ["title", "workspace"],
+    },
+    output_schema={"type": "object", "required": ["id"]},
+    side_effects=["Creates a task visible to the workspace"],
+    risk="medium",
+    confirmation="explicit",
+    idempotency="required",
+    reversibility="reversible",
+    handler=lambda inp, ctx: {"id": "task-123", "createdFrom": ctx.request_id, "input": inp},
+)
+
+grantbound.register(create_task)
+grantbound.policy.allow(
+    id="owner-create-task",
+    principal={"id": owner.id},
+    operation="create",
+    resource={"id": create_task.id},
+    scope={"workspace": "acme"},
+    obligations=[write_receipt()],
+    priority=10,
+)
 ```
 
 </TabItem>
@@ -77,7 +122,7 @@ grantbound.policy.allow({
 }
 ```
 
-`tasks.create` appears only when execute is allowed. The handler itself is never sent over MCP.
+`tasks.create` appears only when `create` is allowed. The handler itself is never sent over MCP.
 
 </TabItem>
 <TabItem value="cli" label="CLI">
@@ -96,7 +141,7 @@ grantbound --host ./dist/setup.js --subject user:john \
 Grantbound `prepare()` is the host preview. MCP `tools/call` without confirmation is the same check: schema, policy, then `CONFIRMATION_REQUIRED` instead of a side effect.
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 const input = { title: 'Review renewal terms', workspace: 'acme' };
@@ -113,6 +158,26 @@ console.log(prepared.preview.capability);
 console.log(prepared.preview.input);
 console.log(prepared.preview.sideEffects);
 console.log(prepared.inputHash);
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+payload = {"title": "Review renewal terms", "workspace": "acme"}
+prepared = await grantbound.prepare(
+    subject=owner,
+    capability=create_task.id,
+    input=payload,
+    scope={"workspace": "acme"},
+    purpose="task-capture",
+    context={"workspace": "acme", "purpose": "task-capture"},
+)
+
+print(prepared.preview.capability)
+print(prepared.preview.input)
+print(prepared.preview.side_effects)
+print(prepared.input_hash)
 ```
 
 </TabItem>
@@ -152,7 +217,7 @@ grantbound --host ./dist/setup.js --subject user:john \
 ## Confirm and execute
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 const receipt = await grantbound.execute({
@@ -172,6 +237,27 @@ const receipt = await grantbound.execute({
 
 if (receipt.status === 'succeeded') console.log(receipt.resultSummary);
 else console.error(receipt.decision.reasonCode);
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import Confirmation
+
+receipt = await grantbound.execute(
+    prepared.request,
+    confirmation=Confirmation(
+        input_hash=prepared.input_hash,
+        confirmed_by=owner.id,
+    ),
+    idempotency_key="client-generated-task-2026-09-02-001",
+)
+
+if receipt.status == "succeeded":
+    print(receipt.result_summary)
+else:
+    print(receipt.decision.reason_code)
 ```
 
 </TabItem>

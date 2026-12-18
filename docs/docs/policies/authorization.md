@@ -15,7 +15,7 @@ Grantbound uses explicit policies and fails closed. A policy matches a subject, 
 ## Add an allow policy
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 import { Grantbound, subject } from '@grantbound/core';
@@ -42,6 +42,36 @@ const decision = await grantbound.authorize({
 });
 
 console.log(decision);
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import Grantbound, subject
+
+grantbound = Grantbound()
+user = subject("user:maya", {"role": "analyst", "workspace": "acme"})
+
+grantbound.policy.allow(
+    id="maya-read-reports",
+    principal={"id": user.id},
+    operation="read",
+    resource={"id": "reports.monthly"},
+    scope={"workspace": "acme"},
+    priority=20,
+)
+
+decision = await grantbound.authorize(
+    subject=user,
+    operation="read",
+    resource={"id": "reports.monthly"},
+    scope={"workspace": "acme"},
+    purpose="monthly-review",
+    context={"workspace": "acme", "purpose": "monthly-review"},
+)
+
+print(decision)
 ```
 
 </TabItem>
@@ -107,13 +137,23 @@ The `effect` is supplied by `allow()` or `deny()`. Callers cannot accidentally t
 Grantbound supports four selectors:
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 grantbound.policy.allow({ id: 'by-id', principal: { id: 'user:maya' }, operation: 'read', resource: { id: 'r' }, priority: 10 });
 grantbound.policy.allow({ id: 'by-role', principal: { role: 'analyst' }, operation: 'read', resource: { id: 'r' }, priority: 10 });
 grantbound.policy.allow({ id: 'by-type', principal: { type: 'agent' }, operation: 'execute', resource: { id: 'tool' }, priority: 10 });
 grantbound.policy.allow({ id: 'any-subject', principal: { any: true }, operation: 'discover', resource: { id: 'r' }, priority: 1 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+grantbound.policy.allow(id="by-id", principal={"id": "user:maya"}, operation="read", resource={"id": "r"}, priority=10)
+grantbound.policy.allow(id="by-role", principal={"role": "analyst"}, operation="read", resource={"id": "r"}, priority=10)
+grantbound.policy.allow(id="by-type", principal={"type": "agent"}, operation="execute", resource={"id": "tool"}, priority=10)
+grantbound.policy.allow(id="any-subject", principal={"any": True}, operation="discover", resource={"id": "r"}, priority=1)
 ```
 
 </TabItem>
@@ -162,14 +202,22 @@ A policy can target one operation or an array of operations. Keep policies narro
 
 ## Decision precedence
 
-Grantbound first finds matching, unexpired policies. It takes the highest priority among those matches. If any policy at that priority denies, the result is denied. Otherwise, an allow at that priority succeeds. Lower-priority rules do not override the highest-priority decision.
+Grantbound first finds matching, unexpired policies. By default (`denyOverrides: true` / `deny_overrides=True`), any matching `deny` overrides `allow` at any priority. When `denyOverrides` is disabled, Grantbound takes the highest priority among matching rules and denies if any rule at that priority denies. Obligation-only `policy.guardrail()` rules (`effect: 'escalate'`) append obligations to allowed decisions without ever widening access or overriding a deny.
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 grantbound.policy.allow({ id: 'team-read', principal: { role: 'analyst' }, operation: 'read', resource: { id: 'reports.monthly' }, priority: 10 });
 grantbound.policy.deny({ id: 'restricted-user', principal: { id: 'user:maya' }, operation: 'read', resource: { id: 'reports.monthly' }, priority: 20 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+grantbound.policy.allow(id="team-read", principal={"role": "analyst"}, operation="read", resource={"id": "reports.monthly"}, priority=10)
+grantbound.policy.deny(id="restricted-user", principal={"id": "user:maya"}, operation="read", resource={"id": "reports.monthly"}, priority=20)
 ```
 
 </TabItem>
@@ -218,7 +266,7 @@ grantbound --host ./dist/setup.js --subject user:maya \
 Use the helpers for common checks. A condition receives the complete authorization request, including the proposed input for action calls.
 
 <Tabs groupId="surface">
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 import { conditions } from '@grantbound/core';
@@ -234,6 +282,25 @@ grantbound.policy.allow({
   ],
   priority: 30,
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from grantbound import conditions
+
+grantbound.policy.allow(
+    id="small-campaign-only",
+    principal={"role": "marketing"},
+    operation="execute",
+    resource={"id": "mail.send"},
+    conditions=[
+        conditions.purpose_is("customer-follow-up"),
+        conditions.recipient_count_at_most(10),
+    ],
+    priority=30,
+)
 ```
 
 </TabItem>

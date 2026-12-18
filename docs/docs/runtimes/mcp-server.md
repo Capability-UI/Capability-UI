@@ -14,6 +14,9 @@ The reference package includes a dependency-free JSON-RPC MCP server profile. It
 
 ## Create a server
 
+<Tabs groupId="surface">
+<TabItem value="grantbound" label="TypeScript">
+
 ```ts
 import { Grantbound, createMCPServer, subject } from '@grantbound/core';
 
@@ -30,6 +33,32 @@ const mcp = createMCPServer({
   },
 });
 ```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+import os
+from grantbound import Grantbound, create_mcp_server, subject
+
+grantbound = Grantbound()
+
+async def authenticate(request):
+    # Replace this with token verification in the transport host.
+    token = (request.get("params") or {}).get("token")
+    if token != os.environ.get("MCP_SESSION_TOKEN"):
+        raise PermissionError("MCP_AUTH_FAILED")
+    return subject("service:mcp-client", {"workspace": "acme"}, authenticated=True)
+
+mcp = create_mcp_server(
+    grantbound=grantbound,
+    name="acme-grantbound-server",
+    authenticate=authenticate,
+)
+```
+
+</TabItem>
+</Tabs>
 
 The authentication callback returns a Grantbound subject. It should verify the transport credential, bind the session to a tenant, and reject invalid sessions before the request reaches data or tools.
 
@@ -55,13 +84,25 @@ grantbound --host ./dist/setup.js --subject user:admin init
 ```
 
 </TabItem>
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 const response = await mcp.handle({
   jsonrpc: '2.0', id: 1, method: 'initialize',
   params: { token: process.env.MCP_SESSION_TOKEN },
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+response = await mcp.handle({
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {"token": os.environ.get("MCP_SESSION_TOKEN")},
+})
 ```
 
 </TabItem>
@@ -96,7 +137,7 @@ grantbound --host ./dist/setup.js --subject user:maya \
 ```
 
 </TabItem>
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 await grantbound.discover({
@@ -104,6 +145,17 @@ await grantbound.discover({
   purpose: 'support-review',
   context: { workspace: 'acme', purpose: 'support-review' },
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+await grantbound.discover(
+    subject=maya,
+    purpose="support-review",
+    context={"workspace": "acme", "purpose": "support-review"},
+)
 ```
 
 </TabItem>
@@ -139,7 +191,7 @@ grantbound --host ./dist/setup.js --subject user:maya \
 ```
 
 </TabItem>
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 await grantbound.read({
@@ -148,6 +200,18 @@ await grantbound.read({
   purpose: 'support-review',
   context: { workspace: 'acme', purpose: 'support-review' },
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+await grantbound.read(
+    subject=maya,
+    resource="support.tickets",
+    purpose="support-review",
+    context={"workspace": "acme", "purpose": "support-review"},
+)
 ```
 
 </TabItem>
@@ -201,7 +265,7 @@ grantbound --host ./dist/setup.js --subject user:maya \
 ```
 
 </TabItem>
-<TabItem value="grantbound" label="Grantbound">
+<TabItem value="grantbound" label="TypeScript">
 
 ```ts
 await grantbound.project({
@@ -217,6 +281,25 @@ await grantbound.execute({
   purpose: 'support-review',
   context: { workspace: 'acme', purpose: 'support-review' },
 });
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+await grantbound.project(
+    subject=maya,
+    goal="review support tickets",
+    context={"workspace": "acme", "purpose": "support-review"},
+)
+
+await grantbound.execute(
+    subject=maya,
+    capability="tickets.create",
+    input={"title": "Follow up"},
+    purpose="support-review",
+    context={"workspace": "acme", "purpose": "support-review"},
+)
 ```
 
 </TabItem>
