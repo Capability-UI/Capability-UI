@@ -5,17 +5,23 @@ Zero-dependency Python 3.11+ port of `@grantbound/core` (`0.5.0`) with full API,
 ## Features
 
 - **Zero runtime dependencies**: Uses only the Python standard library (`hashlib`, `hmac`, `secrets`, `sqlite3`, `asyncio`, `uuid`).
-- **Deny-by-default authorization**: `deny_by_default()`, `PolicyStore` (`allow`, `deny`, `guardrail`, `load_snapshot`), priority-50 escalation guardrails, declarative & callable conditions, time windows, sensitivity ceilings.
-- **Authorized projection & redaction**: `discover()`, `project()`, structural field redaction (`redact()`), subject-bound single-use action tokens.
-- **Cryptographically bound confirmations**: `prepare()` / `execute()` / `execute_with_result()`, HMAC-SHA256 input & binding hashes, single-use replay prevention, `issue_approval_token()` / `verify_approval_token()`, customizable `approver_policy`.
-- **Attenuated multi-hop delegation**: `delegate()`, `revoke_grant()` with cascade revocation, exact NFA glob-inclusion checks (`is_pattern_subset_of`), obligation inheritance.
-- **Tamper-evident hash-chained receipts & reversal**: `MemoryReceiptSink`, `PersistentReceiptSink`, `verify_receipt_chain()`, `reverse()`, `scrub_for_resource()`.
-- **MCP Server, MCP Client & WebMCP Bridge**: `create_mcp_server()`, `MCPClient`, `mount_mcp_async()`, `bind_web_mcp_context()`, and the `grantbound` CLI (`run_grantbound_cli()`).
-- **Wire & DB interoperability with `@grantbound/core` (TypeScript)**: Identical canonical JSON hashing, HMAC approval tokens, SHA-256 receipt chains, and SQLite/PostgreSQL schemas.
+- **Deny-by-default authorization**: `deny_by_default()`, `PolicyStore` (`allow`, `deny`, `guardrail`, `register_system_policy`, `batch`, `load_snapshot`), priority-50 escalation guardrails, declarative & callable conditions, time windows, sensitivity ceilings.
+- **Authorized projection & redaction**: `discover()`, `project()`, DAG-safe structural field redaction (`redact()`, `redact_value()`), subject-bound single-use action tokens (`require_action_token`).
+- **Cryptographically bound confirmations**: `prepare()` / `prepare_read()` / `execute()` / `execute_with_result()`, `requestId`-bound HMAC-SHA256 hashes, single-use replay prevention, single-use `jti` `issue_approval_token()` / `verify_approval_token()`, customizable `approver_policy`.
+- **Attenuated multi-hop delegation**: `delegate()` (with audit receipts and live `resolve_subject`), `revoke_grant()` with cascade revocation, exact NFA glob-inclusion checks (`is_pattern_subset_of`), obligation inheritance.
+- **Tamper-evident hash-chained receipts & reversal**: `MemoryReceiptSink`, `PersistentReceiptSink`, `verify_receipt_chain()`, atomic `reverse()`, tombstone `scrub_for_resource()`.
+- **MCP Server, MCP Client & WebMCP Bridge**: `create_mcp_server()` (including `resources/prepare` and `prompts/get` receipts), `MCPClient`, `mount_mcp_async()`, `bind_web_mcp_context()`, and the `grantbound-core` CLI (`run_grantbound_cli()`).
+- **Wire & DB interoperability with `@grantbound/core` (TypeScript)**: Identical canonical JSON hashes, HMAC approval tokens, SHA-256 receipt chains, and SQLite/PostgreSQL schemas.
 
 ## Installation
 
-Install directly from the `python/` subdirectory on GitHub (PyPI publishing is coming next):
+Install from PyPI:
+
+```bash
+pip install grantbound
+```
+
+Or install directly from the `python/` subdirectory on GitHub:
 
 ```bash
 pip install "git+https://github.com/Grantbound/grantbound.git#subdirectory=python"

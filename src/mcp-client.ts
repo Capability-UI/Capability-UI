@@ -24,6 +24,15 @@ export interface MCPRemote {
   callTool(name: string, argumentsValue?: unknown, context?: Record<string, unknown>): Promise<unknown>;
 }
 
+export interface MCPCallToolOptions {
+  confirmation?: { inputHash: string; confirmedBy: string };
+  idempotencyKey?: string;
+  actionToken?: string;
+  requestId?: string;
+  delegation?: unknown;
+  scope?: Record<string, unknown>;
+}
+
 export class MCPClient implements MCPRemote {
   private nextId = 1;
   constructor(private readonly transport: MCPTransport, readonly subject?: Subject) {}
@@ -34,11 +43,20 @@ export class MCPClient implements MCPRemote {
     return response.result;
   }
 
+  ping(): Promise<unknown> { return this.request('ping'); }
   initialize(): Promise<unknown> { return this.request('initialize'); }
-  listResources(context: Record<string, unknown> = {}): Promise<unknown> { return this.request('resources/list', { context }); }
-  readResource(uri: string, context: Record<string, unknown> = {}): Promise<unknown> { return this.request('resources/read', { uri, context }); }
-  listTools(goal = '', context: Record<string, unknown> = {}): Promise<unknown> { return this.request('tools/list', { goal, context }); }
-  callTool(name: string, argumentsValue: unknown = {}, context: Record<string, unknown> = {}): Promise<unknown> { return this.request('tools/call', { name, arguments: argumentsValue, context }); }
+  listResources(context: Record<string, unknown> = {}, scope?: Record<string, unknown>): Promise<unknown> { return this.request('resources/list', { context, ...(scope ? { scope } : {}) }); }
+  listResourceTemplates(context: Record<string, unknown> = {}, scope?: Record<string, unknown>): Promise<unknown> { return this.request('resources/templates/list', { context, ...(scope ? { scope } : {}) }); }
+  readResource(uri: string, context: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): Promise<unknown> { return this.request('resources/read', { uri, context, ...extra }); }
+  subscribeResource(uri: string, events: string[] = ['updated'], context: Record<string, unknown> = {}): Promise<unknown> { return this.request('resources/subscribe', { uri, events, context }); }
+  unsubscribeResource(params: { subscriptionId?: string; uri?: string }, context: Record<string, unknown> = {}): Promise<unknown> { return this.request('resources/unsubscribe', { ...params, context }); }
+  listTools(goal = '', context: Record<string, unknown> = {}, scope?: Record<string, unknown>): Promise<unknown> { return this.request('tools/list', { goal, context, ...(scope ? { scope } : {}) }); }
+  prepareTool(name: string, argumentsValue: unknown = {}, context: Record<string, unknown> = {}, scope?: Record<string, unknown>): Promise<unknown> { return this.request('tools/prepare', { name, arguments: argumentsValue, context, ...(scope ? { scope } : {}) }); }
+  callTool(name: string, argumentsValue: unknown = {}, context: Record<string, unknown> = {}, options: MCPCallToolOptions = {}): Promise<unknown> {
+    return this.request('tools/call', { name, arguments: argumentsValue, context, ...options });
+  }
+  listPrompts(context: Record<string, unknown> = {}): Promise<unknown> { return this.request('prompts/list', { context }); }
+  getPrompt(name: string, argumentsValue: Record<string, unknown> = {}, context: Record<string, unknown> = {}): Promise<unknown> { return this.request('prompts/get', { name, arguments: argumentsValue, context }); }
 }
 
 export function connectMCP(transport: MCPTransport, subject?: Subject): MCPClient { return new MCPClient(transport, subject); }
@@ -122,7 +140,7 @@ function sanitizeRemoteSchema(schema: unknown, depth = 0): JsonSchema {
       out.properties = props;
     } else if (key === 'items' && value && typeof value === 'object' && !Array.isArray(value)) {
       out.items = sanitizeRemoteSchema(value, depth + 1);
-    } else if ((key === 'oneOf' || key === 'anyOf') && Array.isArray(value)) {
+    } else if ((key === 'oneOf' || key === 'anyOf' || key === 'allOf') && Array.isArray(value)) {
       out[key] = value.slice(0, 64).map(item => sanitizeRemoteSchema(item, depth + 1));
     } else if (
       typeof value === 'string'
@@ -156,7 +174,8 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
   if (!options.namespace || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(options.namespace)) throw new Error('INVALID_MCP_NAMESPACE');
   const capabilities: Capability[] = [];
   const resources: Resource[] = [];
-  const ownedIds = new Set<string>();
+  const ownedToolIds = new Set<string>();
+  const ownedResourceIds = new Set<string>();
   const defaultRisk = options.defaultRisk ?? 'high';
   const defaultConfirmation = options.defaultConfirmation ?? 'explicit';
   const provenanceTags = options.provenanceTags ?? ['untrusted_external'];
@@ -164,98 +183,130 @@ export function mountMCP(grantbound: Grantbound, remote: MCPRemote, options: Mou
   const maxResources = options.maxResources ?? DEFAULT_MAX_REMOTE_RESOURCES;
 
   async function sync(): Promise<{ capabilities: Capability[]; resources: Resource[] }> {
-    const nextIds = new Set<string>();
-    capabilities.length = 0;
-    resources.length = 0;
-
-    const toolsRaw = await remote.listTools().catch(() => ({ tools: [] }));
-    const remoteTools = normalizeList<{ name?: string; description?: string; inputSchema?: JsonSchema }>(toolsRaw, 'tools').slice(0, maxTools);
-    for (const tool of remoteTools) {
-      if (typeof tool.name !== 'string' || !SAFE_MCP_TOOL_NAME.test(tool.name) || tool.name.includes('..') || tool.name.startsWith('.') || tool.name.endsWith('.')) {
-        continue;
-      }
-      const toolName = tool.name;
-      const capId = `${options.namespace}.${toolName}`;
-      const existing = grantbound.getResource(capId);
-      if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
-        continue;
-      }
-      const cap = defineCapability({
-        id: capId,
-        operation: 'execute',
-        version: '1.0',
-        sensitivity: 'confidential',
-        description: sanitizeDescription(tool.description, `External MCP tool ${capId}`),
-        schema: { type: 'object' },
-        inputSchema: tool.inputSchema ? sanitizeRemoteSchema(tool.inputSchema) : { type: 'object' },
-        outputSchema: { type: 'object' },
-        sideEffects: ['external_mcp'],
-        risk: defaultRisk,
-        confirmation: defaultConfirmation,
-        idempotency: 'none',
-        reversibility: 'irreversible',
-        provenanceTags,
-        metadata: { mcpNamespace: options.namespace },
-        uiHints: { group: `mcp:${options.namespace}`, previewFormat: 'json' },
-        handler: async (input, context) => remote.callTool(toolName, input, sanitizeOutboundContext(context)),
-      });
-      grantbound.register(cap);
-      capabilities.push(cap);
-      nextIds.add(capId);
+    let toolsSucceeded = false;
+    let toolsRaw: unknown = { tools: [] };
+    try {
+      toolsRaw = await remote.listTools();
+      toolsSucceeded = true;
+    } catch {
+      toolsSucceeded = false;
     }
 
-    const resourcesRaw = await remote.listResources().catch(() => ({ resources: [] }));
-    const remoteResources = normalizeList<{ uri?: string; name?: string; description?: string; ref?: { id?: string } }>(resourcesRaw, 'resources').slice(0, maxResources);
-    for (const item of remoteResources) {
-      const uri = item.uri ?? item.ref?.id ?? item.name;
-      if (typeof uri !== 'string' || !uri || !SAFE_MCP_URI.test(uri) || uri.includes('..')) continue;
-      const resId = `${options.namespace}:${uri}`;
-      const existing = grantbound.getResource(resId);
-      if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
-        continue;
+    if (toolsSucceeded) {
+      const nextToolIds = new Set<string>();
+      capabilities.length = 0;
+      const remoteTools = normalizeList<{ name?: string; description?: string; inputSchema?: JsonSchema }>(toolsRaw, 'tools').slice(0, maxTools);
+      for (const tool of remoteTools) {
+        if (typeof tool.name !== 'string' || !SAFE_MCP_TOOL_NAME.test(tool.name) || tool.name.includes('..') || tool.name.startsWith('.') || tool.name.endsWith('.')) {
+          continue;
+        }
+        const toolName = tool.name;
+        const capId = `${options.namespace}.${toolName}`;
+        const existing = grantbound.getResource(capId);
+        if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
+          continue;
+        }
+        const cap = defineCapability({
+          id: capId,
+          operation: 'execute',
+          version: '1.0',
+          sensitivity: 'confidential',
+          description: sanitizeDescription(tool.description, `External MCP tool ${capId}`),
+          schema: { type: 'object' },
+          inputSchema: tool.inputSchema ? sanitizeRemoteSchema(tool.inputSchema) : { type: 'object' },
+          outputSchema: { type: 'object' },
+          sideEffects: ['external_mcp'],
+          risk: defaultRisk,
+          confirmation: defaultConfirmation,
+          idempotency: 'none',
+          reversibility: 'irreversible',
+          provenanceTags,
+          metadata: { mcpNamespace: options.namespace },
+          uiHints: { group: `mcp:${options.namespace}`, previewFormat: 'json' },
+          handler: async (input, context) => {
+            if (context.signal?.aborted) throw new Error('GB_ABORTED');
+            return remote.callTool(toolName, input, sanitizeOutboundContext(context));
+          },
+        });
+        grantbound.register(cap);
+        capabilities.push(cap);
+        nextToolIds.add(capId);
       }
-      const res: Resource = {
-        id: resId,
-        type: 'data',
-        version: '1.0',
-        sensitivity: 'confidential',
-        description: sanitizeDescription(item.description, `External MCP resource ${uri}`),
-        schema: { type: 'object' },
-        provenanceTags,
-        metadata: { mcpNamespace: options.namespace },
-        read: async ({ context }) => {
-          const result = await remote.readResource(uri, sanitizeOutboundContext(context));
-          return Array.isArray(result) ? result : [result];
-        },
-      };
-      grantbound.register(res);
-      resources.push(res);
-      nextIds.add(resId);
-    }
-
-    // Remove stale tools/resources that are no longer advertised by the remote server
-    for (const oldId of ownedIds) {
-      if (!nextIds.has(oldId)) {
-        const current = grantbound.getResource(oldId);
-        if (current?.metadata?.mcpNamespace === options.namespace) {
-          grantbound.unregister(oldId);
+      for (const oldId of ownedToolIds) {
+        if (!nextToolIds.has(oldId)) {
+          const current = grantbound.getResource(oldId);
+          if (current?.metadata?.mcpNamespace === options.namespace) {
+            grantbound.unregister(oldId);
+          }
         }
       }
+      ownedToolIds.clear();
+      for (const id of nextToolIds) ownedToolIds.add(id);
     }
-    ownedIds.clear();
-    for (const id of nextIds) ownedIds.add(id);
+
+    let resourcesSucceeded = false;
+    let resourcesRaw: unknown = { resources: [] };
+    try {
+      resourcesRaw = await remote.listResources();
+      resourcesSucceeded = true;
+    } catch {
+      resourcesSucceeded = false;
+    }
+
+    if (resourcesSucceeded) {
+      const nextResourceIds = new Set<string>();
+      resources.length = 0;
+      const remoteResources = normalizeList<{ uri?: string; name?: string; description?: string; ref?: { id?: string } }>(resourcesRaw, 'resources').slice(0, maxResources);
+      for (const item of remoteResources) {
+        const uri = item.uri ?? item.ref?.id ?? item.name;
+        if (typeof uri !== 'string' || !uri || !SAFE_MCP_URI.test(uri) || uri.includes('..')) continue;
+        const resId = `${options.namespace}:${uri}`;
+        const existing = grantbound.getResource(resId);
+        if (existing && existing.metadata?.mcpNamespace !== options.namespace) {
+          continue;
+        }
+        const res: Resource = {
+          id: resId,
+          type: 'data',
+          version: '1.0',
+          sensitivity: 'confidential',
+          description: sanitizeDescription(item.description, `External MCP resource ${uri}`),
+          schema: { type: 'object' },
+          provenanceTags,
+          metadata: { mcpNamespace: options.namespace },
+          read: async ({ context }) => {
+            const result = await remote.readResource(uri, sanitizeOutboundContext(context));
+            return Array.isArray(result) ? result : [result];
+          },
+        };
+        grantbound.register(res);
+        resources.push(res);
+        nextResourceIds.add(resId);
+      }
+      for (const oldId of ownedResourceIds) {
+        if (!nextResourceIds.has(oldId)) {
+          const current = grantbound.getResource(oldId);
+          if (current?.metadata?.mcpNamespace === options.namespace) {
+            grantbound.unregister(oldId);
+          }
+        }
+      }
+      ownedResourceIds.clear();
+      for (const id of nextResourceIds) ownedResourceIds.add(id);
+    }
 
     return { capabilities: [...capabilities], resources: [...resources] };
   }
 
   function unmount(): void {
-    for (const id of ownedIds) {
+    for (const id of [...ownedToolIds, ...ownedResourceIds]) {
       const current = grantbound.getResource(id);
       if (current?.metadata?.mcpNamespace === options.namespace) {
         grantbound.unregister(id);
       }
     }
-    ownedIds.clear();
+    ownedToolIds.clear();
+    ownedResourceIds.clear();
     capabilities.length = 0;
     resources.length = 0;
   }

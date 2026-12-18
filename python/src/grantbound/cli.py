@@ -22,17 +22,19 @@ from .runtime import (
     subject,
 )
 
-USAGE = """Usage: grantbound [flags] <command>
+USAGE = """Usage: grantbound-core [flags] <command>
 
-Grantbound CLI is an MCP-shaped client. Every command becomes one JSON-RPC method
+Grantbound Core CLI is an MCP-shaped client. Every command becomes one JSON-RPC method
 against the same Grantbound server profile used by agents.
 
 Commands:
   init                         initialize
   resources list               resources/list
+  resources prepare <uri>      resources/prepare
   resources read <uri>         resources/read
   resources templates          resources/templates/list
   tools list                   tools/list
+  tools prepare <name>         tools/prepare
   tools call <name>            tools/call
   prompts list                 prompts/list
   prompts get <name>           prompts/get
@@ -40,10 +42,14 @@ Commands:
 Flags:
   --host <module>              Python module or file exporting grantbound
   --subject <id>               principal for this call
+  --approver <id>              human approver principal for --confirm
   --purpose <text>             request purpose
+  --scope <json>               request scope object
   --context <json>             extra request context
   --goal <text>                goal for tools list
   --args <json>                tool or prompt arguments
+  --request-id <id>            prepared requestId for tools call / resources read
+  --action-token <token>       actionToken from tools list / project()
   --confirm                    bind confirmation to the current subject and args
   --idempotency-key <key>      required when the capability says so
   --delegation <json>          DelegationGrant JSON for an attenuated call
@@ -70,10 +76,14 @@ class _ParsedCli:
     help: bool = False
     host: str | None = None
     subject_id: str | None = None
+    approver_id: str | None = None
     purpose: str | None = None
+    scope: dict[str, Any] | None = None
     context: dict[str, Any] = field(default_factory=dict)
     goal: str | None = None
     args: dict[str, Any] = field(default_factory=dict)
+    request_id: str | None = None
+    action_token: str | None = None
     confirm: bool = False
     idempotency_key: str | None = None
     delegation: Any = None
@@ -112,12 +122,20 @@ def _parse_argv(argv: Sequence[str]) -> _ParsedCli:
                 parsed.host = value
             elif key == "subject":
                 parsed.subject_id = value
+            elif key == "approver":
+                parsed.approver_id = value
             elif key == "purpose":
                 parsed.purpose = value
             elif key == "goal":
                 parsed.goal = value
+            elif key == "request-id":
+                parsed.request_id = value
+            elif key == "action-token":
+                parsed.action_token = value
             elif key == "idempotency-key":
                 parsed.idempotency_key = value
+            elif key == "scope":
+                parsed.scope = _parse_json_object(value, "--scope")
             elif key == "context":
                 parsed.context = _parse_json_object(value, "--context")
             elif key == "args":
@@ -139,6 +157,8 @@ def _to_method(command: Sequence[str]) -> tuple[str, dict[str, Any]]:
         return "initialize", {}
     if head == "resources" and sub == "list":
         return "resources/list", {}
+    if head == "resources" and sub == "prepare":
+        return "resources/prepare", {"uri": rest[0] if rest else None}
     if head == "resources" and sub == "read":
         return "resources/read", {"uri": rest[0] if rest else None}
     if head == "resources" and sub == "templates":
@@ -252,7 +272,11 @@ async def run_grantbound_cli(
             raise ValueError("Provide --host <module> or pass grantbound to run_grantbound_cli")
 
         method, extra = _to_method(parsed.command)
-        if method in ("resources/read", "tools/call", "tools/prepare", "prompts/get") and not extra.get("name") and not extra.get("uri"):
+        if (
+            method in ("resources/read", "resources/prepare", "tools/call", "tools/prepare", "prompts/get")
+            and not extra.get("name")
+            and not extra.get("uri")
+        ):
             raise ValueError(f"{method} requires a name or uri argument")
 
         purpose = (
@@ -270,17 +294,22 @@ async def run_grantbound_cli(
             context["purpose"] = purpose
 
         cap_name = extra.get("name") if isinstance(extra.get("name"), str) else None
-        confirmation: dict[str, Any] | None = None
-        if parsed.confirm and parsed.subject_id and cap_name:
-            confirmation = Confirmation(
+        confirmed_by = parsed.approver_id or parsed.subject_id
+        approver_subject = subject(parsed.approver_id, {}, True) if parsed.approver_id else None
+        confirmation_obj: Confirmation | None = None
+        if parsed.confirm and parsed.subject_id and confirmed_by and cap_name:
+            confirmation_obj = Confirmation(
                 input_hash=host.grantbound.confirmation_hash(
                     cap_name,
                     parsed.args,
                     subject_id=parsed.subject_id,
+                    scope=parsed.scope,
                     purpose=purpose,
+                    request_id=parsed.request_id,
                 ),
-                confirmed_by=parsed.subject_id,
-            ).to_dict()
+                confirmed_by=confirmed_by,
+                approver_subject=approver_subject,
+            )
 
         request: dict[str, Any] = {
             "jsonrpc": "2.0",
@@ -288,10 +317,13 @@ async def run_grantbound_cli(
             "method": method,
             "params": {
                 "subjectId": parsed.subject_id,
+                "scope": parsed.scope,
                 "context": context,
                 "goal": parsed.goal,
                 "arguments": parsed.args,
-                "confirmation": confirmation,
+                "requestId": parsed.request_id,
+                "actionToken": parsed.action_token,
+                "confirmation": confirmation_obj.to_dict() if confirmation_obj is not None else None,
                 "idempotencyKey": parsed.idempotency_key,
                 "delegation": parsed.delegation,
                 **extra,
@@ -308,6 +340,9 @@ async def run_grantbound_cli(
             grantbound=host.grantbound,
             name=host.name or name or "grantbound-cli",
             authenticate=host.authenticate or authenticate or _default_auth,
+            resolve_context=lambda _req, _sub, _ctx: context,
+            resolve_scope=lambda _req, _sub, _sc: parsed.scope,
+            resolve_confirmation=lambda _req, _sub, wire_conf: confirmation_obj if confirmation_obj is not None else wire_conf,
             prompts=host.prompts or prompts,
         )
         response = await server.handle(request)

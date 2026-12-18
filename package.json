@@ -12,8 +12,7 @@
     }
   },
   "bin": {
-    "grantbound": "./dist/src/bin/grantbound.js",
-    "gb": "./dist/src/bin/grantbound.js"
+    "grantbound-core": "./dist/src/bin/grantbound.js"
   },
   "files": [
     "dist/src",
@@ -40,7 +39,7 @@
     "url": "https://github.com/Grantbound/grantbound/issues"
   },
   "publishConfig": {
-    "registry": "https://npm.pkg.github.com",
+    "registry": "https://registry.npmjs.org",
     "access": "public"
   },
   "keywords": [

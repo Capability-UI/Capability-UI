@@ -864,7 +864,14 @@ def test_confirmation_hashes_are_hmac_when_host_key_configured():
         payload = {"to": ["a@example.com"], "body": "Hi"}
         prepared = await gb.prepare(subject=john, capability="mail.send", input=payload, context={})
         bound = canonical_confirmation_hash(
-            {"capability": "mail.send", "operation": "execute", "input": payload, "policyVersion": gb.policy.version(), "subjectId": john.id},
+            {
+                "capability": "mail.send",
+                "operation": "execute",
+                "input": payload,
+                "policyVersion": gb.policy.version(),
+                "subjectId": john.id,
+                "requestId": prepared.request.request_id,
+            },
             "host-secret",
         )
         assert prepared.input_hash == bound

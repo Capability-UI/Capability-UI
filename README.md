@@ -26,22 +26,22 @@ When `persistence` is configured, Grantbound auto-wires `PersistentReceiptSink`,
 - Subject matching by ID, role, type, or wildcard
 - Authorized projections for agents, WebMCP (`bindWebMcpContext` / `bind_web_mcp_context`), and renderers
 - Schema and side-effect metadata on capabilities with static ReDoS regex validation
-- `prepare()`, `execute()`, and `executeWithResult()` / `execute_with_result()` for guarded actions with output redaction and quota enforcement
-- Single-use confirmation binding to `{ capability, operation, input, policyVersion, subjectId, scope, purpose }` plus HMAC approval tokens (`issueApprovalToken` / `verifyApprovalToken`)
+- `prepare()`, `prepareRead()` / `prepare_read()`, `execute()`, and `executeWithResult()` / `execute_with_result()` for guarded reads and actions with output redaction and quota enforcement
+- Single-use confirmation binding to `{ capability, operation, input, policyVersion, subjectId, scope, purpose, requestId }` plus single-use `jti` HMAC approval tokens (`issueApprovalToken` / `verifyApprovalToken`)
 - Field-level `writable` permissions on authorized views
-- `Projector.redact()` to apply field obligations outside the read path
-- Hash-chained, signable receipts (`MemoryReceiptSink`, `PersistentReceiptSink`, `verifyReceiptChain()`) and cross-restart reversal tracking
-- Multi-hop attenuated delegation grants with purpose, expiration, operation, scope, and obligation limits
+- `Projector.redact()` and `redactValue()` / `redact_value()` to apply DAG-safe field obligations outside the read path
+- Hash-chained, signable receipts (`MemoryReceiptSink`, `PersistentReceiptSink`, `verifyReceiptChain()`) with atomic cross-restart reversal tracking and tombstone scrubbing
+- Multi-hop attenuated delegation grants with purpose, expiration, operation, scope, obligation limits, audit receipts, and live `resolveSubject` / `resolve_subject` re-evaluation
 - `revokeGrant()` / `revoke_grant()` to cascade-revoke descendant grants before expiry (in-memory, SQLite, and PostgreSQL)
-- MCP 2025 JSON-RPC profile (`initialize`, `ping`, `tools/prepare`, `tools/call` with `structuredContent`, `resources/templates/list`, `resources/subscribe`, `resources/unsubscribe`)
-- MCP-shaped `grantbound` CLI (`runGrantboundCli` / `run_grantbound_cli`) for the same methods from a terminal
-- Full SQLite and PostgreSQL persistence parity (`saveResource`, `savePolicy`, `deletePolicy`, `validDuring`, delegation subject attributes, single-statement SQL receipt scrubbing)
+- MCP 2025 JSON-RPC profile (`initialize`, `ping`, `resources/prepare`, `resources/read`, `resources/templates/list`, `resources/subscribe`, `resources/unsubscribe`, `tools/prepare`, `tools/call` with `structuredContent`, `prompts/get` with receipts)
+- MCP-shaped `grantbound-core` CLI (`runGrantboundCli` / `run_grantbound_cli`) for the same methods from a terminal
+- Full SQLite and PostgreSQL persistence parity (`saveResource`, `deleteResource`, `savePolicy`, `deletePolicy`, `validDuring`, delegation subject attributes, single-statement SQL receipt scrubbing)
 - Cross-language parity verified in CI between Node.js and Python over shared hashes, tokens, and SQLite databases
 - No dependency on an agent framework, UI framework, database, or MCP implementation
 
 ## Learn by example
 
-The [from zero to production](docs/docs/build/from-zero-to-production.md) walkthrough starts with one owner, one resource, and full authority. Path A grows that system through MCP conversations. Path B hardcodes the same contracts in host TypeScript. Path C repeats Path A with the `grantbound` CLI. [Generative UI](docs/docs/build/generative-ui.md) shows how to render an authorized view.
+The [from zero to production](docs/docs/build/from-zero-to-production.md) walkthrough starts with one owner, one resource, and full authority. Path A grows that system through MCP conversations. Path B hardcodes the same contracts in host TypeScript. Path C repeats Path A with the `grantbound-core` CLI. [Generative UI](docs/docs/build/generative-ui.md) shows how to render an authorized view.
 
 Runnable hosts live in [`examples/`](examples/README.md): Meridian (CRM), Clearline (service desk), and Keel (warehouse with a copilot that generates the floor). Each process serves a product UI, a SQLite data explorer, and MCP.
 
@@ -49,7 +49,13 @@ Runnable hosts live in [`examples/`](examples/README.md): Meridian (CRM), Clearl
 
 ### TypeScript / Node.js (`@grantbound/core`)
 
-Install `0.5.0` directly from the public GitHub Release tarball (no token or `.npmrc` required; pass `--allow-remote=all` on npm 12+):
+Install from public npm:
+
+```bash
+npm i @grantbound/core
+```
+
+Or install `0.5.0` directly from the public GitHub Release tarball (no token or `.npmrc` required; pass `--allow-remote=all` on npm 12+):
 
 ```bash
 npm i --allow-remote=all https://github.com/Grantbound/grantbound/releases/download/v0.5.0/grantbound-core-0.5.0.tgz
@@ -61,21 +67,15 @@ Or install from the public GitHub tag (pass `--allow-git=all` on npm 12+):
 npm i --allow-git=all github:Grantbound/grantbound#v0.5.0
 ```
 
-Alternatively, `@grantbound/core` is mirrored on GitHub Packages (`npm.pkg.github.com`). Because GitHub Packages' npm registry requires authentication even for public packages, installing from GitHub Packages requires a personal access token (classic) with `read:packages` (do not commit the token):
-
-```ini
-# .npmrc
-@grantbound:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=TOKEN
-```
-
-```bash
-npm i @grantbound/core@0.5.0
-```
-
 ### Python (`grantbound`)
 
-Install the zero-dependency Python 3.11+ package directly from the `python/` subdirectory on GitHub (PyPI publishing is coming next):
+Install the zero-dependency Python 3.11+ package from PyPI:
+
+```bash
+pip install grantbound
+```
+
+Or install directly from the `python/` subdirectory on GitHub:
 
 ```bash
 pip install "git+https://github.com/Grantbound/grantbound.git#subdirectory=python"
@@ -129,12 +129,13 @@ const result = await grantbound.read({
 ```ts
 import { Grantbound, defineCapability, subject } from '@grantbound/core';
 
-const grantbound = new Grantbound();
+const grantbound = new Grantbound({ confirmationKey: process.env.GB_CONFIRM_KEY });
 const john = subject('user:john');
 let sent = false;
 
 grantbound.register(defineCapability({
-  id: 'mail.send', operation: 'execute',
+  id: 'mail.send', version: '1.0', operation: 'execute',
+  schema: { type: 'object' },
   inputSchema: { type: 'object', required: ['to', 'body'] },
   outputSchema: { type: 'object' },
   sensitivity: 'confidential', sideEffects: ['external_message'],
@@ -154,6 +155,7 @@ const prepared = await grantbound.prepare({
 });
 const receipt = await grantbound.execute({
   ...prepared.request,
+  idempotencyKey: 'mail-1',
   confirmation: { inputHash: prepared.inputHash, confirmedBy: john.id }
 });
 ```
@@ -189,11 +191,11 @@ const result = await grantbound.execute({
 
 ## CLI
 
-The `grantbound` binary is an MCP client. Point it at a host module that exports `{ grantbound }`:
+The `grantbound-core` binary is an MCP client. Point it at a host module that exports `{ grantbound }`:
 
 ```bash
-npx grantbound --host ./dist/setup.js --subject user:admin tools list
-npx grantbound --host ./dist/setup.js --subject user:bob resources read grantbound://crm.contacts
+npx grantbound-core --host ./dist/setup.js --subject user:admin tools list
+npx grantbound-core --host ./dist/setup.js --subject user:bob resources read grantbound://crm.contacts
 ```
 
 See [Grantbound CLI](docs/docs/runtimes/cli.md) and Path C in the walkthrough.

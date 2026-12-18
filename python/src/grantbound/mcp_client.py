@@ -63,23 +63,103 @@ class MCPClient:
             raise RuntimeError(f"MCP_{err.get('code')}:{err.get('message')}")
         return response.get("result")
 
+    async def ping(self) -> Any:
+        return await self._request("ping")
+
     async def initialize(self) -> Any:
         return await self._request("initialize")
 
-    async def list_resources(self, context: dict[str, Any] | None = None) -> Any:
-        return await self._request("resources/list", {"context": context or {}})
+    async def list_resources(self, context: dict[str, Any] | None = None, scope: dict[str, Any] | None = None) -> Any:
+        params: dict[str, Any] = {"context": context or {}}
+        if scope is not None:
+            params["scope"] = scope
+        return await self._request("resources/list", params)
 
-    async def read_resource(self, uri: str, context: dict[str, Any] | None = None) -> Any:
-        return await self._request("resources/read", {"uri": uri, "context": context or {}})
+    async def list_resource_templates(self, context: dict[str, Any] | None = None, scope: dict[str, Any] | None = None) -> Any:
+        params: dict[str, Any] = {"context": context or {}}
+        if scope is not None:
+            params["scope"] = scope
+        return await self._request("resources/templates/list", params)
 
-    async def list_tools(self, goal: str = "", context: dict[str, Any] | None = None) -> Any:
-        return await self._request("tools/list", {"goal": goal, "context": context or {}})
+    async def read_resource(
+        self,
+        uri: str,
+        context: dict[str, Any] | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> Any:
+        return await self._request("resources/read", {"uri": uri, "context": context or {}, **(extra or {})})
 
-    async def call_tool(self, name: str, arguments_value: Any = None, context: dict[str, Any] | None = None) -> Any:
+    async def subscribe_resource(
+        self,
+        uri: str,
+        events: Sequence[str] = ("updated",),
+        context: dict[str, Any] | None = None,
+    ) -> Any:
+        return await self._request("resources/subscribe", {"uri": uri, "events": list(events), "context": context or {}})
+
+    async def unsubscribe_resource(
+        self,
+        *,
+        subscription_id: str | None = None,
+        uri: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {"context": context or {}}
+        if subscription_id is not None:
+            params["subscriptionId"] = subscription_id
+        if uri is not None:
+            params["uri"] = uri
+        return await self._request("resources/unsubscribe", params)
+
+    async def list_tools(self, goal: str = "", context: dict[str, Any] | None = None, scope: dict[str, Any] | None = None) -> Any:
+        params: dict[str, Any] = {"goal": goal, "context": context or {}}
+        if scope is not None:
+            params["scope"] = scope
+        return await self._request("tools/list", params)
+
+    async def prepare_tool(
+        self,
+        name: str,
+        arguments_value: Any = None,
+        context: dict[str, Any] | None = None,
+        scope: dict[str, Any] | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {
+            "name": name,
+            "arguments": {} if arguments_value is None else arguments_value,
+            "context": context or {},
+        }
+        if scope is not None:
+            params["scope"] = scope
+        return await self._request("tools/prepare", params)
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments_value: Any = None,
+        context: dict[str, Any] | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> Any:
         return await self._request(
             "tools/call",
-            {"name": name, "arguments": {} if arguments_value is None else arguments_value, "context": context or {}},
+            {
+                "name": name,
+                "arguments": {} if arguments_value is None else arguments_value,
+                "context": context or {},
+                **(options or {}),
+            },
         )
+
+    async def list_prompts(self, context: dict[str, Any] | None = None) -> Any:
+        return await self._request("prompts/list", {"context": context or {}})
+
+    async def get_prompt(
+        self,
+        name: str,
+        arguments_value: dict[str, Any] | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> Any:
+        return await self._request("prompts/get", {"name": name, "arguments": arguments_value or {}, "context": context or {}})
 
 
 def connect_mcp(transport: MCPTransport | Callable[[dict[str, Any]], Awaitable[dict[str, Any]]], subject: Subject | None = None) -> MCPClient:
@@ -148,7 +228,7 @@ def _sanitize_remote_schema(schema: Any, depth: int = 0) -> JsonSchema:
             out["properties"] = props
         elif key == "items" and isinstance(value, Mapping):
             out["items"] = _sanitize_remote_schema(value, depth + 1)
-        elif key in ("oneOf", "anyOf") and isinstance(value, list):
+        elif key in ("oneOf", "anyOf", "allOf") and isinstance(value, list):
             out[key] = [_sanitize_remote_schema(item, depth + 1) for item in value[:64]]
         elif value is None or isinstance(value, (str, int, float, bool, list)):
             ok, clean = _sanitize_primitive_or_array(value, depth + 1)
@@ -184,115 +264,137 @@ def mount_mcp(
 
     capabilities: list[Capability] = []
     resources: list[Resource] = []
-    owned_ids: set[str] = set()
+    owned_tool_ids: set[str] = set()
+    owned_resource_ids: set[str] = set()
     prov_list = list(provenance_tags)
 
     async def _sync() -> dict[str, list[Any]]:
-        next_ids: set[str] = set()
-        capabilities.clear()
-        resources.clear()
-
+        tools_succeeded = False
+        tools_raw: Any = {"tools": []}
         try:
             tools_raw = await maybe_await(remote.list_tools())
+            tools_succeeded = True
         except Exception:
-            tools_raw = {"tools": []}
-        remote_tools = _normalize_list(tools_raw, "tools")[:max_tools]
-        for tool in remote_tools:
-            if not isinstance(tool, Mapping):
-                continue
-            tool_name = tool.get("name")
-            if (
-                not isinstance(tool_name, str)
-                or not SAFE_MCP_TOOL_NAME.match(tool_name)
-                or ".." in tool_name
-                or tool_name.startswith(".")
-                or tool_name.endswith(".")
-            ):
-                continue
-            cap_id = f"{namespace}.{tool_name}"
-            existing = grantbound.get_resource(cap_id)
-            if existing is not None and (existing.metadata or {}).get("mcpNamespace") != namespace:
-                continue
+            tools_succeeded = False
 
-            async def _call_remote(inp: Any, ctx: Any, _tool_name: str = tool_name) -> Any:
-                return await maybe_await(remote.call_tool(_tool_name, inp, _sanitize_outbound_context(ctx)))
+        if tools_succeeded:
+            next_tool_ids: set[str] = set()
+            capabilities.clear()
+            remote_tools = _normalize_list(tools_raw, "tools")[:max_tools]
+            for tool in remote_tools:
+                if not isinstance(tool, Mapping):
+                    continue
+                tool_name = tool.get("name")
+                if (
+                    not isinstance(tool_name, str)
+                    or not SAFE_MCP_TOOL_NAME.match(tool_name)
+                    or ".." in tool_name
+                    or tool_name.startswith(".")
+                    or tool_name.endswith(".")
+                ):
+                    continue
+                cap_id = f"{namespace}.{tool_name}"
+                existing = grantbound.get_resource(cap_id)
+                if existing is not None and (existing.metadata or {}).get("mcpNamespace") != namespace:
+                    continue
 
-            raw_schema = tool.get("inputSchema", tool.get("input_schema"))
-            cap = define_capability(
-                id=cap_id,
-                operation="execute",
-                version="1.0",
-                sensitivity="confidential",
-                description=_sanitize_description(tool.get("description"), f"External MCP tool {cap_id}"),
-                schema={"type": "object"},
-                input_schema=_sanitize_remote_schema(raw_schema) if raw_schema is not None else {"type": "object"},
-                output_schema={"type": "object"},
-                side_effects=["external_mcp"],
-                risk=default_risk,
-                confirmation=default_confirmation,
-                idempotency="none",
-                reversibility="irreversible",
-                provenance_tags=prov_list,
-                metadata={"mcpNamespace": namespace},
-                ui_hints={"group": f"mcp:{namespace}", "previewFormat": "json"},
-                handler=_call_remote,
-            )
-            grantbound.register(cap)
-            capabilities.append(cap)
-            next_ids.add(cap_id)
+                async def _call_remote(inp: Any, ctx: Any, _tool_name: str = tool_name) -> Any:
+                    if getattr(ctx, "signal", None) is not None and ctx.signal.aborted:
+                        raise RuntimeError("GB_ABORTED")
+                    return await maybe_await(remote.call_tool(_tool_name, inp, _sanitize_outbound_context(ctx)))
 
+                raw_schema = tool.get("inputSchema", tool.get("input_schema"))
+                cap = define_capability(
+                    id=cap_id,
+                    operation="execute",
+                    version="1.0",
+                    sensitivity="confidential",
+                    description=_sanitize_description(tool.get("description"), f"External MCP tool {cap_id}"),
+                    schema={"type": "object"},
+                    input_schema=_sanitize_remote_schema(raw_schema) if raw_schema is not None else {"type": "object"},
+                    output_schema={"type": "object"},
+                    side_effects=["external_mcp"],
+                    risk=default_risk,
+                    confirmation=default_confirmation,
+                    idempotency="none",
+                    reversibility="irreversible",
+                    provenance_tags=prov_list,
+                    metadata={"mcpNamespace": namespace},
+                    ui_hints={"group": f"mcp:{namespace}", "previewFormat": "json"},
+                    handler=_call_remote,
+                )
+                grantbound.register(cap)
+                capabilities.append(cap)
+                next_tool_ids.add(cap_id)
+
+            for old_id in list(owned_tool_ids):
+                if old_id not in next_tool_ids:
+                    current = grantbound.get_resource(old_id)
+                    if current is not None and (current.metadata or {}).get("mcpNamespace") == namespace:
+                        grantbound.unregister(old_id)
+            owned_tool_ids.clear()
+            owned_tool_ids.update(next_tool_ids)
+
+        resources_succeeded = False
+        resources_raw: Any = {"resources": []}
         try:
             resources_raw = await maybe_await(remote.list_resources())
+            resources_succeeded = True
         except Exception:
-            resources_raw = {"resources": []}
-        remote_resources = _normalize_list(resources_raw, "resources")[:max_resources]
-        for item in remote_resources:
-            if not isinstance(item, Mapping):
-                continue
-            ref = item.get("ref")
-            uri = item.get("uri") or (ref.get("id") if isinstance(ref, Mapping) else None) or item.get("name")
-            if not isinstance(uri, str) or not uri or not SAFE_MCP_URI.match(uri) or ".." in uri:
-                continue
-            res_id = f"{namespace}:{uri}"
-            existing = grantbound.get_resource(res_id)
-            if existing is not None and (existing.metadata or {}).get("mcpNamespace") != namespace:
-                continue
+            resources_succeeded = False
 
-            async def _read_remote(req: dict[str, Any], _uri: str = uri) -> list[Any]:
-                result = await maybe_await(remote.read_resource(_uri, _sanitize_outbound_context(req.get("context") or {})))
-                return result if isinstance(result, list) else [result]
+        if resources_succeeded:
+            next_resource_ids: set[str] = set()
+            resources.clear()
+            remote_resources = _normalize_list(resources_raw, "resources")[:max_resources]
+            for item in remote_resources:
+                if not isinstance(item, Mapping):
+                    continue
+                ref = item.get("ref")
+                uri = item.get("uri") or (ref.get("id") if isinstance(ref, Mapping) else None) or item.get("name")
+                if not isinstance(uri, str) or not uri or not SAFE_MCP_URI.match(uri) or ".." in uri:
+                    continue
+                res_id = f"{namespace}:{uri}"
+                existing = grantbound.get_resource(res_id)
+                if existing is not None and (existing.metadata or {}).get("mcpNamespace") != namespace:
+                    continue
 
-            res = Resource(
-                id=res_id,
-                type="data",
-                version="1.0",
-                sensitivity="confidential",
-                description=_sanitize_description(item.get("description"), f"External MCP resource {uri}"),
-                schema={"type": "object"},
-                provenance_tags=prov_list,
-                metadata={"mcpNamespace": namespace},
-                read=_read_remote,
-            )
-            grantbound.register(res)
-            resources.append(res)
-            next_ids.add(res_id)
+                async def _read_remote(req: dict[str, Any], _uri: str = uri) -> list[Any]:
+                    result = await maybe_await(remote.read_resource(_uri, _sanitize_outbound_context(req.get("context") or {})))
+                    return result if isinstance(result, list) else [result]
 
-        for old_id in list(owned_ids):
-            if old_id not in next_ids:
-                current = grantbound.get_resource(old_id)
-                if current is not None and (current.metadata or {}).get("mcpNamespace") == namespace:
-                    grantbound.unregister(old_id)
-        owned_ids.clear()
-        owned_ids.update(next_ids)
+                res = Resource(
+                    id=res_id,
+                    type="data",
+                    version="1.0",
+                    sensitivity="confidential",
+                    description=_sanitize_description(item.get("description"), f"External MCP resource {uri}"),
+                    schema={"type": "object"},
+                    provenance_tags=prov_list,
+                    metadata={"mcpNamespace": namespace},
+                    read=_read_remote,
+                )
+                grantbound.register(res)
+                resources.append(res)
+                next_resource_ids.add(res_id)
+
+            for old_id in list(owned_resource_ids):
+                if old_id not in next_resource_ids:
+                    current = grantbound.get_resource(old_id)
+                    if current is not None and (current.metadata or {}).get("mcpNamespace") == namespace:
+                        grantbound.unregister(old_id)
+            owned_resource_ids.clear()
+            owned_resource_ids.update(next_resource_ids)
 
         return {"capabilities": list(capabilities), "resources": list(resources)}
 
     def _unmount() -> None:
-        for rid in list(owned_ids):
+        for rid in [*owned_tool_ids, *owned_resource_ids]:
             current = grantbound.get_resource(rid)
             if current is not None and (current.metadata or {}).get("mcpNamespace") == namespace:
                 grantbound.unregister(rid)
-        owned_ids.clear()
+        owned_tool_ids.clear()
+        owned_resource_ids.clear()
         capabilities.clear()
         resources.clear()
 

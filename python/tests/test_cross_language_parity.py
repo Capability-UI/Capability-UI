@@ -11,7 +11,6 @@ import subprocess
 import pytest
 
 from grantbound import (
-    GRANTBOUND_SQLITE_SCHEMA,
     UNDEFINED,
     BigIntValue,
     Confirmation,
@@ -266,10 +265,10 @@ def test_cross_language_sqlite_receipt_chain_policies_delegations_and_prepared_a
             )
             await gb.hydrate()
 
-            # Verify TS receipt hash chain in Python!
+            # Verify TS receipt hash chain in Python (delegate receipt + execute receipt = 2)!
             chain_before = gb.verify_receipt_chain()
             assert chain_before.valid is True
-            assert chain_before.checked == 1
+            assert chain_before.checked == 2
 
             # Hydrated delegation preserved attributes!
             bot_grants = gb.list_delegations("agent:bot")
@@ -288,17 +287,17 @@ def test_cross_language_sqlite_receipt_chain_policies_delegations_and_prepared_a
                 context={},
             )
             assert rc2.status == "succeeded"
-            assert rc2.seq == 2
+            assert rc2.seq == 3
             assert rc2.prev_hash == ts_phase1["rc1Hash"]
             assert gb.verify_receipt_chain().valid is True
-            assert gb.verify_receipt_chain().checked == 2
+            assert gb.verify_receipt_chain().checked == 3
 
             # Declarative policy condition hydrated from TS still blocks amount > 500
             too_big = await gb.execute(subject=alice, capability="funds.send", input={"amount": 999}, context={})
             assert too_big.status == "denied"
             assert too_big.decision.reason_code == "NO_MATCHING_ALLOW"
             assert gb.verify_receipt_chain().valid is True
-            assert gb.verify_receipt_chain().checked == 3
+            assert gb.verify_receipt_chain().checked == 4
 
             await gb.flush_persistence()
             return rc2.id
@@ -307,7 +306,7 @@ def test_cross_language_sqlite_receipt_chain_policies_delegations_and_prepared_a
 
     rc2_id = asyncio.run(run_python_phase())
 
-    # Phase 3: TypeScript re-opens the SAME SQLite DB, verifies the combined TS+Python 3-receipt hash chain,
+    # Phase 3: TypeScript re-opens the SAME SQLite DB, verifies the combined TS+Python 4-receipt hash chain,
     # and confirms replaying prep2 is blocked as PREPARED_DECISION_STALE!
     ts_phase3 = _run_node(
         f"""
@@ -361,7 +360,7 @@ def test_cross_language_sqlite_receipt_chain_policies_delegations_and_prepared_a
     )
 
     assert ts_phase3["verification"]["valid"] is True
-    assert ts_phase3["verification"]["checked"] == 3
+    assert ts_phase3["verification"]["checked"] == 4
     assert ts_phase1["rc1Id"] in ts_phase3["receiptIds"]
     assert rc2_id in ts_phase3["receiptIds"]
     assert ts_phase3["replayStatus"] == "denied"

@@ -13,54 +13,22 @@ from .runtime import (
     Capability,
     Confirmation,
     Decision,
+    ExecuteWithResult,
     ExecutionRequest,
     Grantbound,
-    JsonSchema,
     Policy,
     PolicyStore,
     PreparedActionResult,
+    PreparedReadResult,
     Receipt,
     RequestContext,
     Resource,
     ResourceRef,
     Scope,
     Subject,
+    redact_value,
+    validate_schema,
 )
-
-FORBIDDEN_KEYS = frozenset({"__proto__", "constructor", "prototype"})
-
-
-def _redact_fields(value: Any, paths: Sequence[str]) -> Any:
-    if not paths or value is None:
-        return value
-    if isinstance(value, list):
-        return [_redact_fields(item, paths) for item in value]
-    if not isinstance(value, dict):
-        return value
-    output = dict(value)
-    for path in paths:
-        dot_index = path.find(".")
-        if dot_index == -1:
-            if path not in FORBIDDEN_KEYS and path in output:
-                del output[path]
-        else:
-            head = path[:dot_index]
-            rest = path[dot_index + 1 :]
-            if head and head not in FORBIDDEN_KEYS and head in output:
-                output[head] = _redact_fields(output[head], [rest])
-    return output
-
-
-def _validate_shape(value: Any, schema: JsonSchema, path: str = "$") -> list[str]:
-    errors: list[str] = []
-    if schema.get("type") == "object" and not isinstance(value, dict):
-        return [f"{path}: expected object"]
-    required = schema.get("required")
-    if isinstance(required, list) and isinstance(value, dict):
-        for key in required:
-            if key not in value:
-                errors.append(f"{path}.{key}: required")
-    return errors
 
 
 class CapabilityRegistry:
@@ -110,7 +78,8 @@ class CapabilityRegistry:
         res = self.get(resource_id)
         if res is None:
             return ["RESOURCE_NOT_FOUND"]
-        return _validate_shape(input_value, res.schema)
+        schema = res.input_schema if (isinstance(res, Capability) and res.type == "capability") else res.schema
+        return validate_schema(input_value, schema)
 
 
 class PolicyEngine:
@@ -122,6 +91,42 @@ class PolicyEngine:
 
     def deny(self, policy: Policy | Mapping[str, Any] | None = None, **kwargs: Any) -> None:
         self._store.deny(policy, **kwargs)
+
+    def guardrail(self, policy: Policy | Mapping[str, Any] | None = None, **kwargs: Any) -> None:
+        self._store.guardrail(policy, **kwargs)
+
+    def register_system_policy(self, policy: Policy | Mapping[str, Any] | None = None, **kwargs: Any) -> None:
+        self._store.register_system_policy(policy, **kwargs)
+
+    def replace(self, policy: Policy | Mapping[str, Any], *, allow_system: bool = False) -> None:
+        self._store.replace(policy, allow_system=allow_system)
+
+    def remove(self, policy_id: str) -> bool:
+        return self._store.remove(policy_id)
+
+    def batch(self, operations: Sequence[Mapping[str, Any]]) -> None:
+        self._store.batch(operations)
+
+    def load_snapshot(
+        self,
+        policies: Sequence[Policy],
+        *,
+        replace_existing: bool = False,
+        min_revision: int | None = None,
+        allow_system: bool = True,
+    ) -> None:
+        self._store.load_snapshot(
+            policies,
+            replace_existing=replace_existing,
+            min_revision=min_revision,
+            allow_system=allow_system,
+        )
+
+    def set_max_custom_priority(self, max_priority: int | None) -> None:
+        self._store.set_max_custom_priority(max_priority)
+
+    def list(self) -> list[Policy]:
+        return self._store.list()
 
     def authorize(
         self,
@@ -165,8 +170,16 @@ class Projector:
         subject: Subject,
         context: RequestContext | None = None,
         goal: str | None = None,
+        scope: Scope | None = None,
+        issue_tokens: bool = True,
     ) -> AuthorizedView:
-        return await self._grantbound.project(subject=subject, goal=goal, context=context or {})
+        return await self._grantbound.project(
+            subject=subject,
+            goal=goal,
+            scope=scope,
+            issue_tokens=issue_tokens,
+            context=context or {},
+        )
 
     def build_action_schema(self, cap: Capability) -> dict[str, Any]:
         return {
@@ -182,7 +195,7 @@ class Projector:
 
     def redact(self, data: Any, decision: Decision) -> Any:
         fields = [f for ob in decision.obligations if ob.get("type") == "redact" for f in ob.get("fields", [])]
-        return _redact_fields(data, fields)
+        return redact_value(data, fields)
 
 
 class Executor:
@@ -208,8 +221,35 @@ class Executor:
             context=context or {},
         )
 
+    async def prepare_read(
+        self,
+        *,
+        subject: Subject,
+        resource: str,
+        query: dict[str, Any] | None = None,
+        fields: list[str] | None = None,
+        scope: Scope | None = None,
+        purpose: str | None = None,
+        context: RequestContext | None = None,
+    ) -> PreparedReadResult:
+        return await self._grantbound.prepare_read(
+            subject=subject,
+            resource=resource,
+            query=query,
+            fields=fields,
+            scope=scope,
+            purpose=purpose,
+            context=context or {},
+        )
+
     async def execute(self, request: ExecutionRequest | Mapping[str, Any] | None = None, **kwargs: Any) -> Receipt:
         return await self._grantbound.execute(request, **kwargs)
+
+    async def execute_with_result(self, request: ExecutionRequest | Mapping[str, Any] | None = None, **kwargs: Any) -> ExecuteWithResult:
+        return await self._grantbound.execute_with_result(request, **kwargs)
+
+    async def reverse(self, receipt_id: str, **kwargs: Any) -> Receipt:
+        return await self._grantbound.reverse(receipt_id, **kwargs)
 
     async def execute_prepared(
         self,

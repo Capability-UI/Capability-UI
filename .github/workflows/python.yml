@@ -8,6 +8,12 @@ on:
       - 'v*.*.*'
       - 'py-v*.*.*'
   pull_request:
+  workflow_dispatch:
+    inputs:
+      publish_pypi:
+        description: 'Publish grantbound Python package to PyPI via Trusted Publishing'
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -22,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ['3.11', '3.12']
+        python-version: ['3.11', '3.12', '3.13']
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,8 +49,73 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install Python package and test deps
-        run: python -m pip install --upgrade pip && python -m pip install -e "./python[dev]"
+      - name: Install Python package, test, and QA tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./python[dev]" ruff mypy build
+
+      - name: Syntax, lint, and type checks
+        run: |
+          python -m compileall -q python/src python/tests
+          ruff check --select F,E9 python/src python/tests
+          mypy --ignore-missing-imports --follow-imports=silent \
+            python/src/grantbound/persistence.py \
+            python/src/grantbound/webmcp.py \
+            python/src/grantbound/mcp_client.py \
+            python/src/grantbound/cli.py \
+            python/src/grantbound/protocol.py \
+            python/src/grantbound/adapters.py
+          grantbound-core --help > /dev/null
 
       - name: Run Python test suite
         run: pytest -v python/tests
+
+      - name: Verify sdist & wheel build
+        run: python -m build --outdir /tmp/grantbound-py-dist python
+
+  publish-pypi:
+    name: Publish to PyPI (Trusted Publishing)
+    needs: test
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_pypi) || (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/py-v')))
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/grantbound
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify tag matches python/pyproject.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python - <<'EOF'
+          import os, tomllib
+          ref_name = os.environ["GITHUB_REF_NAME"]
+          tag_version = ref_name.removeprefix("py-v").removeprefix("v")
+          with open("python/pyproject.toml", "rb") as f:
+              pkg_version = tomllib.load(f)["project"]["version"]
+          if tag_version != pkg_version:
+              raise SystemExit(
+                  f"Git tag {ref_name} ({tag_version}) does not match python/pyproject.toml version {pkg_version}"
+              )
+          EOF
+
+      - name: Build distribution packages
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build python
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist/

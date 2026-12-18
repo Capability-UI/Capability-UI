@@ -105,7 +105,11 @@ def _web_mcp_annotations_for(cap: AuthorizedCapability) -> WebMcpToolAnnotations
         not read_only_hint
         or cap.confirmation != "none"
         or cap.risk in ("high", "critical")
-        or any(ob.get("type") in ("human_review", "require_confirmation") for ob in cap.obligations)
+        or any(
+            ob.get("type") == "human_review"
+            or (ob.get("type") == "require_confirmation" and ob.get("mode") != "none")
+            for ob in cap.obligations
+        )
     )
     untrusted_content_hint = any(_UNTRUSTED_SIDE_EFFECT_RE.search(se) for se in cap.side_effects)
     return WebMcpToolAnnotations(
@@ -120,11 +124,16 @@ def project_to_web_mcp_tools(view: AuthorizedView, options: WebMcpBridgeOptions)
     descriptors: list[WebMcpToolDescriptor] = []
 
     for cap in view.capabilities:
+        unused_token_box: list[str | None] = [cap.action_token]
 
         async def _execute(
             input_value: dict[str, Any],
             client: WebMcpExecutionClient | None = None,
+            exec_options: dict[str, Any] | None = None,
+            *,
+            idempotency_key: str | None = None,
             _cap: AuthorizedCapability = cap,
+            _tok_box: list[str | None] = unused_token_box,
         ) -> ExecuteWithResult:
             prepared = await options.grantbound.prepare(
                 subject=options.subject,
@@ -149,6 +158,22 @@ def project_to_web_mcp_tools(view: AuthorizedView, options: WebMcpBridgeOptions)
                         }
                     )
                 )
+            # Use the view's minted action_token once, then mint a fresh token via project() on subsequent calls.
+            action_token = _tok_box[0]
+            _tok_box[0] = None
+            if not action_token:
+                refreshed = await options.grantbound.project(
+                    subject=options.subject,
+                    goal=options.goal,
+                    scope=options.scope,
+                    context=base_context,
+                    issue_tokens=True,
+                )
+                matched_cap = next((c for c in refreshed.capabilities if c.id == _cap.id), None)
+                action_token = matched_cap.action_token if matched_cap is not None else None
+            eff_idemp = idempotency_key
+            if eff_idemp is None and isinstance(exec_options, dict):
+                eff_idemp = exec_options.get("idempotency_key", exec_options.get("idempotencyKey"))
             return await options.grantbound.execute_with_result(
                 request_id=prepared.request.request_id,
                 subject=options.subject,
@@ -156,8 +181,9 @@ def project_to_web_mcp_tools(view: AuthorizedView, options: WebMcpBridgeOptions)
                 input=input_value,
                 scope=options.scope,
                 purpose=base_context.get("purpose"),
-                action_token=_cap.action_token,
+                action_token=action_token,
                 confirmation=confirmation,
+                idempotency_key=eff_idemp,
                 context=base_context,
             )
 
@@ -184,6 +210,7 @@ async def bind_web_mcp_context(
     current_view: AuthorizedView
     current_tools: list[WebMcpToolDescriptor] = []
     disposed = False
+    sync_lock = asyncio.Lock()
 
     def _clear_registered() -> None:
         nonlocal active_controller, active_names
@@ -195,17 +222,20 @@ async def bind_web_mcp_context(
                 model_context.unregister_tool(name)
         active_names = []
 
-    async def _sync() -> AuthorizedView:
+    async def _run_sync() -> AuthorizedView:
         nonlocal active_controller, current_view, current_tools
         if disposed:
             return current_view
-        _clear_registered()
-        current_view = await options.grantbound.project(
+        next_view = await options.grantbound.project(
             subject=options.subject,
             goal=options.goal,
             scope=options.scope,
             context=base_context,
         )
+        if disposed:
+            return current_view
+        _clear_registered()
+        current_view = next_view
         current_tools = project_to_web_mcp_tools(current_view, options)
         controller = AbortController()
         active_controller = controller
@@ -214,6 +244,10 @@ async def bind_web_mcp_context(
             active_names.append(tool.name)
         return current_view
 
+    async def _sync() -> AuthorizedView:
+        async with sync_lock:
+            return await _run_sync()
+
     current_view = await _sync()
 
     def _on_invalidation(_ev: Any) -> None:
@@ -221,7 +255,14 @@ async def bind_web_mcp_context(
             return
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(_sync())
+
+            async def _safe_sync() -> None:
+                try:
+                    await _sync()
+                except Exception:
+                    pass
+
+            loop.create_task(_safe_sync())
         except RuntimeError:
             pass
 

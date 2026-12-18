@@ -167,19 +167,22 @@ class GrantboundPersistence(Protocol):
     async def policy_version(self) -> str: ...
     async def resources(self) -> list[Resource]: ...
     async def save_resource(self, resource: Resource) -> None: ...
+    async def delete_resource(self, resource_id: str) -> None: ...
     async def policies(self) -> list[Policy]: ...
     async def save_policy(self, policy: Policy) -> None: ...
     async def delete_policy(self, policy_id: str) -> None: ...
     async def append_receipt(self, receipt: Receipt) -> None: ...
     async def receipts(self, query: ReceiptQuery | Mapping[str, Any] | None = None) -> list[Receipt]: ...
     async def receipt_by_id(self, receipt_id: str) -> Receipt | None: ...
-    async def mark_receipt_reversed(self, receipt_id: str, reversed_at: str | None = None) -> None: ...
+    async def mark_receipt_reversed(self, receipt_id: str, reversed_at: str | None = None) -> bool | None: ...
+    async def unmark_receipt_reversed(self, receipt_id: str) -> None: ...
     async def scrub_receipts_for_resource(self, resource_id: str) -> int: ...
     async def append_delegation(self, grant: DelegationGrant) -> None: ...
     async def delegations(self, subject_id: str | None = None) -> list[DelegationGrant]: ...
     async def revoke_grant(self, grant_id: str) -> None: ...
     async def save_prepared_action(self, action: Mapping[str, Any]) -> None: ...
     async def prepared_action(self, request_id: str) -> dict[str, Any] | None: ...
+    async def prepared_action_by_input_hash(self, input_hash: str) -> dict[str, Any] | None: ...
     async def consume_prepared_action(self, request_id: str) -> bool: ...
 
 
@@ -197,9 +200,11 @@ create table if not exists gb_resources (
   resource_type text not null,
   version text not null,
   sensitivity text not null,
+  description text,
   schema_json jsonb not null,
   owner_subject_id text references gb_subjects(id),
   metadata jsonb not null default '{}'::jsonb,
+  provenance_tags jsonb,
   active boolean not null default true,
   updated_at timestamptz not null default now()
 );
@@ -234,7 +239,7 @@ create table if not exists gb_policies (
   updated_at timestamptz not null default now()
 );
 create table if not exists gb_prepared_actions (
-  request_id uuid primary key,
+  request_id text primary key,
   subject_id text not null references gb_subjects(id),
   capability_id text not null,
   input_hash text not null,
@@ -262,8 +267,8 @@ create table if not exists gb_delegation_grants (
   max_depth integer not null default 0
 );
 create table if not exists gb_receipts (
-  id uuid primary key,
-  request_id uuid not null,
+  id text primary key,
+  request_id text not null,
   status text not null,
   actor_id text not null references gb_subjects(id),
   actor_type text not null,
@@ -280,6 +285,7 @@ create table if not exists gb_receipts (
   result_summary jsonb,
   reversible_by text,
   reversed_at timestamptz,
+  scrubbed boolean not null default false,
   seq integer,
   prev_hash text,
   event_hash text,
@@ -292,6 +298,7 @@ create index if not exists gb_receipts_request on gb_receipts(request_id);
 create index if not exists gb_policies_resource_priority on gb_policies(resource_id, priority desc) where active = true;
 create index if not exists gb_grants_recipient_expiry on gb_delegation_grants(to_subject_id, expires_at) where revoked_at is null;
 create index if not exists gb_prepared_expires on gb_prepared_actions(expires_at) where consumed_at is null;
+create index if not exists gb_prepared_input_hash on gb_prepared_actions(input_hash);
 create table if not exists gb_policy_revisions (
   singleton boolean primary key default true check (singleton),
   version bigint not null default 0,
@@ -324,6 +331,7 @@ def _map_postgres_receipt_row(row: Mapping[str, Any]) -> Receipt:
         result_summary=row.get("result_summary"),
         reversible_by=row.get("reversible_by"),
         reversed_at=_to_iso_timestamp(rev_at, "receipt.reversed_at") if rev_at is not None else None,
+        scrubbed=True if row.get("scrubbed") else None,
         seq=int(seq) if seq is not None else None,
         prev_hash=row.get("prev_hash"),
         event_hash=row.get("event_hash"),
@@ -353,7 +361,7 @@ class PostgresPersistence:
         rows = _extract_rows(
             await maybe_await(
                 self._db.query(
-                    "select id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata from gb_resources where active = true order by id"
+                    "select id, resource_type, version, sensitivity, description, schema_json, owner_subject_id, metadata, provenance_tags from gb_resources where active = true order by id"
                 )
             )
         )
@@ -363,9 +371,11 @@ class PostgresPersistence:
                 type=row["resource_type"],
                 version=row["version"],
                 sensitivity=row["sensitivity"],
+                description=row.get("description"),
                 schema=row["schema_json"],
                 owner=row.get("owner_subject_id"),
                 metadata=row.get("metadata"),
+                provenance_tags=row.get("provenance_tags"),
             )
             for row in rows
         ]
@@ -384,15 +394,17 @@ class PostgresPersistence:
                 )
             await maybe_await(
                 tx.query(
-                    """insert into gb_resources (id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata, active, updated_at)
-         values ($1,$2,$3,$4,$5::jsonb,$6,$7::jsonb,true,$8)
+                    """insert into gb_resources (id, resource_type, version, sensitivity, description, schema_json, owner_subject_id, metadata, provenance_tags, active, updated_at)
+         values ($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb,$9::jsonb,true,$10)
          on conflict (id) do update set
            resource_type = excluded.resource_type,
            version = excluded.version,
            sensitivity = excluded.sensitivity,
+           description = excluded.description,
            schema_json = excluded.schema_json,
            owner_subject_id = excluded.owner_subject_id,
            metadata = excluded.metadata,
+           provenance_tags = excluded.provenance_tags,
            active = true,
            updated_at = excluded.updated_at""",
                     [
@@ -400,15 +412,25 @@ class PostgresPersistence:
                         resource.type,
                         resource.version,
                         resource.sensitivity,
+                        resource.description,
                         _json_dumps(resource.schema if resource.schema is not None else {}),
                         resource.owner,
                         _json_dumps(resource.metadata if resource.metadata is not None else {}),
+                        _json_dumps(resource.provenance_tags) if resource.provenance_tags is not None else None,
                         now,
                     ],
                 )
             )
 
         await _in_sql_transaction(self._db, _work)
+
+    async def delete_resource(self, resource_id: str) -> None:
+        await maybe_await(
+            self._db.query(
+                "update gb_resources set active = false, updated_at = $1 where id = $2",
+                [self._now_iso(), resource_id],
+            )
+        )
 
     async def policies(self) -> list[Policy]:
         now = self._now_iso()
@@ -538,7 +560,7 @@ class PostgresPersistence:
             )
             await maybe_await(
                 tx.query(
-                    "insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, seq, prev_hash, event_hash, signature, created_at) values ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9::jsonb,$10,$11,$12::jsonb,$13,$14::jsonb,$15::jsonb,$16,$17,$18,$19,$20,$21,$22)",
+                    "insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, scrubbed, seq, prev_hash, event_hash, signature, created_at) values ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9::jsonb,$10,$11,$12::jsonb,$13,$14::jsonb,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23)",
                     [
                         rc.id,
                         rc.decision.request_id,
@@ -557,6 +579,7 @@ class PostgresPersistence:
                         _json_dumps(rc.result_summary),
                         rc.reversible_by,
                         rc.reversed_at,
+                        bool(rc.scrubbed),
                         rc.seq,
                         rc.prev_hash,
                         rc.event_hash,
@@ -575,19 +598,19 @@ class PostgresPersistence:
         if limit is not None:
             sql = (
                 "select id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, "
-                "capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, seq, prev_hash, event_hash, signature, created_at "
-                "from gb_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) "
-                "order by created_at desc, seq desc nulls last limit $4 offset $5"
+                "capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, scrubbed, seq, prev_hash, event_hash, signature, created_at "
+                "from gb_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) and ($4::text is null or request_id = $4) "
+                "order by created_at desc, seq desc nulls last limit $5 offset $6"
             )
-            params: list[Any] = [q.actor_id, q.capability, q.status, limit, offset]
+            params: list[Any] = [q.actor_id, q.capability, q.status, q.request_id, limit, offset]
         else:
             sql = (
                 "select id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, "
-                "capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, seq, prev_hash, event_hash, signature, created_at "
-                "from gb_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) "
-                "order by created_at desc, seq desc nulls last offset $4"
+                "capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, scrubbed, seq, prev_hash, event_hash, signature, created_at "
+                "from gb_receipts where ($1::text is null or actor_id = $1) and ($2::text is null or capability_id = $2) and ($3::text is null or status = $3) and ($4::text is null or request_id = $4) "
+                "order by created_at desc, seq desc nulls last offset $5"
             )
-            params = [q.actor_id, q.capability, q.status, offset]
+            params = [q.actor_id, q.capability, q.status, q.request_id, offset]
         rows = _extract_rows(await maybe_await(self._db.query(sql, params)))
         return [_map_postgres_receipt_row(r) for r in rows]
 
@@ -595,17 +618,28 @@ class PostgresPersistence:
         rows = _extract_rows(
             await maybe_await(
                 self._db.query(
-                    "select id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, seq, prev_hash, event_hash, signature, created_at from gb_receipts where id = $1",
+                    "select id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, scrubbed, seq, prev_hash, event_hash, signature, created_at from gb_receipts where id = $1",
                     [receipt_id],
                 )
             )
         )
         return _map_postgres_receipt_row(rows[0]) if rows else None
 
-    async def mark_receipt_reversed(self, receipt_id: str, reversed_at: str | None = None) -> None:
+    async def mark_receipt_reversed(self, receipt_id: str, reversed_at: str | None = None) -> bool:
         ts = _to_iso_timestamp(reversed_at, "receipt.reversedAt") if reversed_at else self._now_iso()
+        rows = _extract_rows(
+            await maybe_await(
+                self._db.query(
+                    "update gb_receipts set reversed_at = $1 where id = $2 and reversed_at is null returning id",
+                    [ts, receipt_id],
+                )
+            )
+        )
+        return len(rows) > 0
+
+    async def unmark_receipt_reversed(self, receipt_id: str) -> None:
         await maybe_await(
-            self._db.query("update gb_receipts set reversed_at = $1 where id = $2 and reversed_at is null", [ts, receipt_id])
+            self._db.query("update gb_receipts set reversed_at = null where id = $1", [receipt_id])
         )
 
     async def append_delegation(self, grant: DelegationGrant | Mapping[str, Any]) -> None:
@@ -675,12 +709,23 @@ class PostgresPersistence:
         ]
 
     async def revoke_grant(self, grant_id: str) -> None:
-        await maybe_await(
-            self._db.query(
-                "update gb_delegation_grants set revoked_at = $1 where id = $2 and revoked_at is null",
-                [self._now_iso(), grant_id],
+        now = self._now_iso()
+
+        async def _work(tx: SqlClient) -> None:
+            await maybe_await(
+                tx.query(
+                    "update gb_delegation_grants set revoked_at = $1 where id = $2 and revoked_at is null",
+                    [now, grant_id],
+                )
             )
-        )
+            await maybe_await(
+                tx.query(
+                    "update gb_policy_revisions set version = version + 1, updated_at = $1 where singleton = true",
+                    [now],
+                )
+            )
+
+        await _in_sql_transaction(self._db, _work)
 
     async def save_prepared_action(self, action: Mapping[str, Any]) -> None:
         req_id = action.get("requestId", action.get("request_id"))
@@ -732,6 +777,30 @@ class PostgresPersistence:
             "consumedAt": _to_iso_timestamp(row["consumed_at"], "prepared_action.consumed_at") if row.get("consumed_at") else None,
         }
 
+    async def prepared_action_by_input_hash(self, input_hash: str) -> dict[str, Any] | None:
+        rows = _extract_rows(
+            await maybe_await(
+                self._db.query(
+                    "select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from gb_prepared_actions where input_hash = $1 order by prepared_at desc limit 1",
+                    [input_hash],
+                )
+            )
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        return {
+            "requestId": row["request_id"],
+            "subjectId": row["subject_id"],
+            "capabilityId": row["capability_id"],
+            "inputHash": row["input_hash"],
+            "input": row["input_json"],
+            "decision": row["decision"],
+            "policyVersion": row["policy_version"],
+            "expiresAt": _to_iso_timestamp(row["expires_at"], "prepared_action.expires_at") if row.get("expires_at") else None,
+            "consumedAt": _to_iso_timestamp(row["consumed_at"], "prepared_action.consumed_at") if row.get("consumed_at") else None,
+        }
+
     async def consume_prepared_action(self, request_id: str) -> bool:
         rows = _extract_rows(
             await maybe_await(
@@ -748,7 +817,7 @@ class PostgresPersistence:
             await maybe_await(
                 self._db.query(
                     """update gb_receipts
-       set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, provenance = null, reversible_by = null, confirmation = null
+       set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, provenance = null, reversible_by = null, confirmation = null, scrubbed = true
        where capability_id = $1
           or (resource_refs is not null and exists (
             select 1 from jsonb_array_elements(resource_refs) elem where elem->>'id' = $1
@@ -783,9 +852,11 @@ create table if not exists gb_resources (
   resource_type text not null,
   version text not null,
   sensitivity text not null,
+  description text,
   schema_json text not null,
   owner_subject_id text,
   metadata text not null default '{}',
+  provenance_tags text,
   active integer not null default 1,
   updated_at text not null default (datetime('now'))
 );
@@ -865,6 +936,7 @@ create table if not exists gb_receipts (
   result_summary text,
   reversible_by text,
   reversed_at text,
+  scrubbed integer not null default 0,
   seq integer,
   prev_hash text,
   event_hash text,
@@ -877,6 +949,7 @@ create index if not exists gb_receipts_request on gb_receipts(request_id);
 create index if not exists gb_policies_resource_priority on gb_policies(resource_id, priority desc);
 create index if not exists gb_grants_recipient_expiry on gb_delegation_grants(to_subject_id, expires_at);
 create index if not exists gb_prepared_expires on gb_prepared_actions(expires_at);
+create index if not exists gb_prepared_input_hash on gb_prepared_actions(input_hash);
 create table if not exists gb_policy_revisions (
   singleton integer primary key default 1 check (singleton = 1),
   version integer not null default 0,
@@ -1004,19 +1077,20 @@ def open_sqlite(location: str = ":memory:") -> SqliteHandle:
 
 async def migrate_sqlite_grantbound_schema(handle: SqliteHandle) -> None:
     """Upgrade an existing 0.2.0/0.3.0/0.4.0 SQLite Grantbound database in place with no receipt loss."""
-    tables = _extract_rows(
+    receipt_tables = _extract_rows(
         await maybe_await(handle.client.query("select name from sqlite_master where type = 'table' and name = 'gb_receipts'"))
     )
-    if not tables:
-        return
-    info = _extract_rows(await maybe_await(handle.client.query("pragma table_info(gb_receipts)")))
-    columns = {row["name"]: row for row in info}
+    has_receipts = len(receipt_tables) > 0
+    rebuild = False
+    columns: dict[str, dict[str, Any]] = {}
+    if has_receipts:
+        info = _extract_rows(await maybe_await(handle.client.query("pragma table_info(gb_receipts)")))
+        columns = {row["name"]: row for row in info}
+        input_hash_col = columns.get("input_hash")
+        rebuild = input_hash_col is not None and int(input_hash_col["notnull"]) == 1
 
-    def col(name: str) -> str:
-        return name if name in columns else "null"
-
-    input_hash_col = columns.get("input_hash")
-    rebuild = input_hash_col is not None and int(input_hash_col["notnull"]) == 1
+    def col(name: str, fallback: str = "null") -> str:
+        return name if name in columns else fallback
 
     handle.exec("BEGIN")
     try:
@@ -1032,74 +1106,107 @@ async def migrate_sqlite_grantbound_schema(handle: SqliteHandle) -> None:
             insert or ignore into gb_subjects (id, subject_type, authenticated, attributes) values ('anonymous', 'service', 0, '{}');
             """
         )
-        if rebuild:
-            handle.exec(
-                f"""
-                create table gb_receipts__v5 (
-                  id text primary key,
-                  request_id text not null,
-                  status text not null,
-                  actor_id text not null,
-                  actor_type text not null,
-                  on_behalf_of text,
-                  delegation_chain text,
-                  approved_by text,
-                  provenance text,
-                  capability_id text not null,
-                  operation text,
-                  resource_refs text,
-                  input_hash text,
-                  decision text not null,
-                  result_summary text,
-                  reversible_by text,
-                  reversed_at text,
-                  seq integer,
-                  prev_hash text,
-                  event_hash text,
-                  signature text,
-                  created_at text not null
-                );
-                insert into gb_receipts__v5 (
-                  id, request_id, status, actor_id, actor_type,
-                  on_behalf_of, delegation_chain, approved_by, provenance,
-                  capability_id, operation, resource_refs, input_hash, decision, result_summary,
-                  reversible_by, reversed_at, seq, prev_hash, event_hash, signature, created_at
+        if has_receipts:
+            if rebuild:
+                handle.exec(
+                    """
+                    insert or ignore into gb_subjects (id, subject_type, authenticated, attributes)
+                    select distinct actor_id, case when actor_type = 'anonymous' then 'service' else actor_type end, case when actor_type = 'anonymous' then 0 else 1 end, '{}'
+                    from gb_receipts;
+                    """
                 )
-                select
-                  id, request_id, status, actor_id, actor_type,
-                  {col('on_behalf_of')}, {col('delegation_chain')}, {col('approved_by')}, {col('provenance')},
-                  capability_id, {col('operation')}, {col('resource_refs')}, input_hash, decision, result_summary,
-                  {col('reversible_by')}, {col('reversed_at')}, {col('seq')}, {col('prev_hash')}, {col('event_hash')}, {col('signature')}, created_at
-                from gb_receipts;
-                drop table gb_receipts;
-                alter table gb_receipts__v5 rename to gb_receipts;
+                handle.exec(
+                    f"""
+                    create table gb_receipts__v5 (
+                      id text primary key,
+                      request_id text not null,
+                      status text not null,
+                      actor_id text not null references gb_subjects(id),
+                      actor_type text not null,
+                      on_behalf_of text,
+                      delegation_chain text,
+                      approved_by text,
+                      provenance text,
+                      capability_id text not null,
+                      operation text,
+                      resource_refs text,
+                      input_hash text,
+                      decision text not null,
+                      result_summary text,
+                      reversible_by text,
+                      reversed_at text,
+                      scrubbed integer not null default 0,
+                      seq integer,
+                      prev_hash text,
+                      event_hash text,
+                      signature text,
+                      created_at text not null
+                    );
+                    insert into gb_receipts__v5 (
+                      id, request_id, status, actor_id, actor_type,
+                      on_behalf_of, delegation_chain, approved_by, provenance,
+                      capability_id, operation, resource_refs, input_hash, decision, result_summary,
+                      reversible_by, reversed_at, scrubbed, seq, prev_hash, event_hash, signature, created_at
+                    )
+                    select
+                      id, request_id, status, actor_id, actor_type,
+                      {col('on_behalf_of')}, {col('delegation_chain')}, {col('approved_by')}, {col('provenance')},
+                      capability_id, {col('operation')}, {col('resource_refs')}, input_hash, decision, result_summary,
+                      {col('reversible_by')}, {col('reversed_at')}, {col('scrubbed', '0')}, {col('seq')}, {col('prev_hash')}, {col('event_hash')}, {col('signature')}, created_at
+                    from gb_receipts;
+                    drop table gb_receipts;
+                    alter table gb_receipts__v5 rename to gb_receipts;
+                    """
+                )
+            else:
+                for col_name, col_type in (
+                    ("operation", "text"),
+                    ("resource_refs", "text"),
+                    ("on_behalf_of", "text"),
+                    ("delegation_chain", "text"),
+                    ("approved_by", "text"),
+                    ("provenance", "text"),
+                    ("reversible_by", "text"),
+                    ("reversed_at", "text"),
+                    ("scrubbed", "integer not null default 0"),
+                    ("seq", "integer"),
+                    ("prev_hash", "text"),
+                    ("event_hash", "text"),
+                    ("signature", "text"),
+                ):
+                    if col_name not in columns:
+                        handle.exec(f"alter table gb_receipts add column {col_name} {col_type}")
+
+            handle.exec(
+                """
+                create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
+                create index if not exists gb_receipts_capability_time on gb_receipts(capability_id, created_at desc);
+                create index if not exists gb_receipts_request on gb_receipts(request_id);
                 """
             )
-        else:
-            for col_name, col_type in (
-                ("operation", "text"),
-                ("resource_refs", "text"),
-                ("on_behalf_of", "text"),
-                ("delegation_chain", "text"),
-                ("approved_by", "text"),
-                ("provenance", "text"),
-                ("reversible_by", "text"),
-                ("reversed_at", "text"),
-                ("seq", "integer"),
-                ("prev_hash", "text"),
-                ("event_hash", "text"),
-                ("signature", "text"),
-            ):
-                if col_name not in columns:
-                    handle.exec(f"alter table gb_receipts add column {col_name} {col_type}")
+            missing_ops = _extract_rows(
+                await maybe_await(handle.client.query("select id, capability_id from gb_receipts where operation is null or operation = ''"))
+            )
+            for row in missing_ops:
+                await maybe_await(
+                    handle.client.query(
+                        "update gb_receipts set operation = ? where id = ?",
+                        [operation_from_capability_id(row["capability_id"]), row["id"]],
+                    )
+                )
 
-        handle.exec(
-            """
-            create index if not exists gb_receipts_actor_time on gb_receipts(actor_id, created_at desc);
-            create index if not exists gb_receipts_capability_time on gb_receipts(capability_id, created_at desc);
-            create index if not exists gb_receipts_request on gb_receipts(request_id);
-            """
+        res_tables = _extract_rows(
+            await maybe_await(
+                handle.client.query("select name from sqlite_master where type = 'table' and name = 'gb_resources'")
+            )
         )
+        if res_tables:
+            res_info = _extract_rows(await maybe_await(handle.client.query("pragma table_info(gb_resources)")))
+            res_cols = {r["name"] for r in res_info}
+            if "description" not in res_cols:
+                handle.exec("alter table gb_resources add column description text")
+            if "provenance_tags" not in res_cols:
+                handle.exec("alter table gb_resources add column provenance_tags text")
 
         del_tables = _extract_rows(
             await maybe_await(
@@ -1134,16 +1241,12 @@ async def migrate_sqlite_grantbound_schema(handle: SqliteHandle) -> None:
             if "valid_during_ends_at" not in pol_cols:
                 handle.exec("alter table gb_policies add column valid_during_ends_at text")
 
-        missing_ops = _extract_rows(
-            await maybe_await(handle.client.query("select id, capability_id from gb_receipts where operation is null or operation = ''"))
+        prep_tables = _extract_rows(
+            await maybe_await(handle.client.query("select name from sqlite_master where type = 'table' and name = 'gb_prepared_actions'"))
         )
-        for row in missing_ops:
-            await maybe_await(
-                handle.client.query(
-                    "update gb_receipts set operation = ? where id = ?",
-                    [operation_from_capability_id(row["capability_id"]), row["id"]],
-                )
-            )
+        if prep_tables:
+            handle.exec("create index if not exists gb_prepared_input_hash on gb_prepared_actions(input_hash)")
+
         handle.exec("COMMIT")
     except Exception:
         handle.exec("ROLLBACK")
@@ -1172,6 +1275,7 @@ def _map_sqlite_receipt_row(row: Mapping[str, Any]) -> Receipt:
         result_summary=_parse_nullable_json(row.get("result_summary")),
         reversible_by=row.get("reversible_by"),
         reversed_at=row.get("reversed_at"),
+        scrubbed=True if row.get("scrubbed") else None,
         seq=int(seq) if seq is not None else None,
         prev_hash=row.get("prev_hash"),
         event_hash=row.get("event_hash"),
@@ -1199,7 +1303,7 @@ class SqliteGrantboundPersistence:
         rows = _extract_rows(
             await maybe_await(
                 self._db.query(
-                    "select id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata from gb_resources where active = 1 order by id"
+                    "select id, resource_type, version, sensitivity, description, schema_json, owner_subject_id, metadata, provenance_tags from gb_resources where active = 1 order by id"
                 )
             )
         )
@@ -1209,9 +1313,11 @@ class SqliteGrantboundPersistence:
                 type=row["resource_type"],
                 version=row["version"],
                 sensitivity=row["sensitivity"],
+                description=row.get("description"),
                 schema=_parse_json_strict(row["schema_json"], "resource.schema_json"),
                 owner=row.get("owner_subject_id"),
                 metadata=_parse_json_strict(row["metadata"], "resource.metadata") if row.get("metadata") else None,
+                provenance_tags=_parse_nullable_json(row.get("provenance_tags")),
             )
             for row in rows
         ]
@@ -1220,15 +1326,17 @@ class SqliteGrantboundPersistence:
         now = self._now_iso()
         await maybe_await(
             self._db.query(
-                """insert into gb_resources (id, resource_type, version, sensitivity, schema_json, owner_subject_id, metadata, active, updated_at)
-       values (?,?,?,?,?,?,?,1,?)
+                """insert into gb_resources (id, resource_type, version, sensitivity, description, schema_json, owner_subject_id, metadata, provenance_tags, active, updated_at)
+       values (?,?,?,?,?,?,?,?,?,1,?)
        on conflict(id) do update set
          resource_type = excluded.resource_type,
          version = excluded.version,
          sensitivity = excluded.sensitivity,
+         description = excluded.description,
          schema_json = excluded.schema_json,
          owner_subject_id = excluded.owner_subject_id,
          metadata = excluded.metadata,
+         provenance_tags = excluded.provenance_tags,
          active = 1,
          updated_at = excluded.updated_at""",
                 [
@@ -1236,12 +1344,19 @@ class SqliteGrantboundPersistence:
                     resource.type,
                     resource.version,
                     resource.sensitivity,
+                    resource.description,
                     _json_dumps(resource.schema if resource.schema is not None else {}),
                     resource.owner,
                     _json_dumps(resource.metadata if resource.metadata is not None else {}),
+                    _json_dumps(resource.provenance_tags) if resource.provenance_tags is not None else None,
                     now,
                 ],
             )
+        )
+
+    async def delete_resource(self, resource_id: str) -> None:
+        await maybe_await(
+            self._db.query("update gb_resources set active = 0, updated_at = ? where id = ?", [self._now_iso(), resource_id])
         )
 
     async def policies(self) -> list[Policy]:
@@ -1373,7 +1488,7 @@ class SqliteGrantboundPersistence:
             )
             await maybe_await(
                 tx.query(
-                    "insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, seq, prev_hash, event_hash, signature, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "insert into gb_receipts (id, request_id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, scrubbed, seq, prev_hash, event_hash, signature, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     [
                         rc.id,
                         rc.decision.request_id,
@@ -1392,6 +1507,7 @@ class SqliteGrantboundPersistence:
                         _json_dumps(rc.result_summary),
                         rc.reversible_by,
                         rc.reversed_at,
+                        1 if rc.scrubbed else 0,
                         rc.seq,
                         rc.prev_hash,
                         rc.event_hash,
@@ -1407,6 +1523,9 @@ class SqliteGrantboundPersistence:
         q = ReceiptQuery.from_input(query if query is not None else kwargs)
         clauses: list[str] = []
         params: list[Any] = []
+        if q.request_id:
+            clauses.append("request_id = ?")
+            params.append(q.request_id)
         if q.actor_id:
             clauses.append("actor_id = ?")
             params.append(q.actor_id)
@@ -1430,7 +1549,7 @@ class SqliteGrantboundPersistence:
         rows = _extract_rows(
             await maybe_await(
                 self._db.query(
-                    f"select id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, seq, prev_hash, event_hash, signature, created_at from gb_receipts {where} order by created_at desc, coalesce(seq, 0) desc{paging}",
+                    f"select id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, scrubbed, seq, prev_hash, event_hash, signature, created_at from gb_receipts {where} order by created_at desc, coalesce(seq, 0) desc{paging}",
                     params,
                 )
             )
@@ -1441,17 +1560,28 @@ class SqliteGrantboundPersistence:
         rows = _extract_rows(
             await maybe_await(
                 self._db.query(
-                    "select id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, seq, prev_hash, event_hash, signature, created_at from gb_receipts where id = ?",
+                    "select id, status, actor_id, actor_type, on_behalf_of, delegation_chain, approved_by, provenance, capability_id, operation, resource_refs, input_hash, decision, result_summary, reversible_by, reversed_at, scrubbed, seq, prev_hash, event_hash, signature, created_at from gb_receipts where id = ?",
                     [receipt_id],
                 )
             )
         )
         return _map_sqlite_receipt_row(rows[0]) if rows else None
 
-    async def mark_receipt_reversed(self, receipt_id: str, reversed_at: str | None = None) -> None:
+    async def mark_receipt_reversed(self, receipt_id: str, reversed_at: str | None = None) -> bool:
         ts = _to_iso_timestamp(reversed_at, "receipt.reversedAt") if reversed_at else self._now_iso()
+        rows = _extract_rows(
+            await maybe_await(
+                self._db.query(
+                    "update gb_receipts set reversed_at = ? where id = ? and reversed_at is null returning id",
+                    [ts, receipt_id],
+                )
+            )
+        )
+        return len(rows) > 0
+
+    async def unmark_receipt_reversed(self, receipt_id: str) -> None:
         await maybe_await(
-            self._db.query("update gb_receipts set reversed_at = ? where id = ? and reversed_at is null", [ts, receipt_id])
+            self._db.query("update gb_receipts set reversed_at = null where id = ?", [receipt_id])
         )
 
     async def append_delegation(self, grant: DelegationGrant | Mapping[str, Any]) -> None:
@@ -1510,12 +1640,23 @@ class SqliteGrantboundPersistence:
         ]
 
     async def revoke_grant(self, grant_id: str) -> None:
-        await maybe_await(
-            self._db.query(
-                "update gb_delegation_grants set revoked_at = ? where id = ? and revoked_at is null",
-                [self._now_iso(), grant_id],
+        now = self._now_iso()
+
+        async def _work(tx: SqlClient) -> None:
+            await maybe_await(
+                tx.query(
+                    "update gb_delegation_grants set revoked_at = ? where id = ? and revoked_at is null",
+                    [now, grant_id],
+                )
             )
-        )
+            await maybe_await(
+                tx.query(
+                    "update gb_policy_revisions set version = version + 1, updated_at = ? where singleton = 1",
+                    [now],
+                )
+            )
+
+        await _in_sql_transaction(self._db, _work)
 
     async def save_prepared_action(self, action: Mapping[str, Any]) -> None:
         req_id = action.get("requestId", action.get("request_id"))
@@ -1556,6 +1697,30 @@ class SqliteGrantboundPersistence:
             "consumedAt": row.get("consumed_at"),
         }
 
+    async def prepared_action_by_input_hash(self, input_hash: str) -> dict[str, Any] | None:
+        rows = _extract_rows(
+            await maybe_await(
+                self._db.query(
+                    "select request_id, subject_id, capability_id, input_hash, input_json, decision, policy_version, expires_at, consumed_at from gb_prepared_actions where input_hash = ? order by prepared_at desc limit 1",
+                    [input_hash],
+                )
+            )
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        return {
+            "requestId": row["request_id"],
+            "subjectId": row["subject_id"],
+            "capabilityId": row["capability_id"],
+            "inputHash": row["input_hash"],
+            "input": _parse_json_strict(row["input_json"], "prepared_action.input_json"),
+            "decision": _parse_json_strict(row["decision"], "prepared_action.decision"),
+            "policyVersion": row["policy_version"],
+            "expiresAt": row.get("expires_at"),
+            "consumedAt": row.get("consumed_at"),
+        }
+
     async def consume_prepared_action(self, request_id: str) -> bool:
         rows = _extract_rows(
             await maybe_await(
@@ -1572,7 +1737,7 @@ class SqliteGrantboundPersistence:
             await maybe_await(
                 self._db.query(
                     """update gb_receipts
-       set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, provenance = null, reversible_by = null
+       set result_summary = null, input_hash = null, approved_by = null, on_behalf_of = null, delegation_chain = null, provenance = null, reversible_by = null, scrubbed = 1
        where capability_id = ?
           or (resource_refs is not null and json_valid(resource_refs) and exists (
             select 1 from json_each(resource_refs) where json_extract(value, '$.id') = ?

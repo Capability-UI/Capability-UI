@@ -86,6 +86,7 @@ print(result.items)
   "params": {
     "subjectId": "user:maya",
     "uri": "grantbound://workspace.notes",
+    "scope": { "workspace": "acme" },
     "context": { "workspace": "acme", "purpose": "roadmap-review" }
   }
 }
@@ -95,8 +96,9 @@ print(result.items)
 <TabItem value="cli" label="CLI">
 
 ```bash
-grantbound --host ./dist/setup.js --subject user:maya \
-  --purpose roadmap-review --context '{"workspace":"acme"}' \
+grantbound-core --host ./dist/setup.js --subject user:maya \
+  --purpose roadmap-review --scope '{"workspace":"acme"}' \
+  --context '{"workspace":"acme"}' \
   resources read grantbound://workspace.notes
 ```
 
@@ -168,7 +170,7 @@ grantbound.policy.allow(
 <TabItem value="cli" label="CLI">
 
 ```bash
-grantbound --host ./dist/setup.js --subject user:admin \
+grantbound-core --host ./dist/setup.js --subject user:admin \
   tools call workspace.allowPolicy \
   --args '{"id":"analyst-no-private-notes","principalId":"user:maya","operation":"read","resourceId":"workspace.notes","priority":10,"scope":{"workspace":"acme"},"redactFields":["private"]}' \
   --confirm
@@ -177,7 +179,7 @@ grantbound --host ./dist/setup.js --subject user:admin \
 </TabItem>
 </Tabs>
 
-Grantbound applies the obligation recursively, including nested paths such as `customer.billing.contact` and values inside arrays. The result does not contain the removed fields, while the adapter can still return its normal domain object.
+Grantbound applies the obligation recursively, including nested paths such as `customer.billing.contact`, values inside arrays, and shared DAG references. The result does not contain the removed fields, while the adapter can still return its normal domain object.
 
 ## Select fields at the adapter boundary
 
@@ -220,10 +222,11 @@ result = await grantbound.read(
   "params": {
     "subjectId": "user:maya",
     "uri": "grantbound://workspace.notes",
+    "scope": { "workspace": "acme" },
+    "fields": ["title", "workspace"],
     "context": {
       "workspace": "acme",
-      "purpose": "roadmap-review",
-      "fields": ["title", "workspace"]
+      "purpose": "roadmap-review"
     }
   }
 }
@@ -233,8 +236,9 @@ result = await grantbound.read(
 <TabItem value="cli" label="CLI">
 
 ```bash
-grantbound --host ./dist/setup.js --subject user:maya \
+grantbound-core --host ./dist/setup.js --subject user:maya \
   --purpose roadmap-review \
+  --scope '{"workspace":"acme"}' \
   --context '{"workspace":"acme","fields":["title","workspace"]}' \
   resources read grantbound://workspace.notes
 ```

@@ -19,14 +19,15 @@ Both the TypeScript (`@grantbound/core`) and Python (`grantbound`) SDKs ship wit
 
 ```ts
 import {
+  GRANTBOUND_SQLITE_SCHEMA,
   Grantbound,
   SqliteGrantboundPersistence,
   openNodeSqlite,
 } from '@grantbound/core';
 
 const handle = openNodeSqlite('./grantbound.sqlite');
-const persistence = new SqliteGrantboundPersistence(handle);
-await persistence.init();
+handle.exec(GRANTBOUND_SQLITE_SCHEMA);
+const persistence = new SqliteGrantboundPersistence(handle.client);
 
 const grantbound = new Grantbound({ persistence, confirmationKey: process.env.GB_CONFIRM_KEY });
 await grantbound.hydrate();
@@ -38,14 +39,15 @@ await grantbound.hydrate();
 ```python
 import os
 from grantbound import (
+    GRANTBOUND_SQLITE_SCHEMA,
     Grantbound,
     SqliteGrantboundPersistence,
     open_sqlite,
 )
 
 handle = open_sqlite("./grantbound.sqlite")
-persistence = SqliteGrantboundPersistence(handle)
-await persistence.init()
+handle.exec(GRANTBOUND_SQLITE_SCHEMA)
+persistence = SqliteGrantboundPersistence(handle.client)
 
 grantbound = Grantbound(persistence=persistence, confirmation_key=os.environ.get("GB_CONFIRM_KEY"))
 await grantbound.hydrate()
@@ -101,7 +103,7 @@ This schema uses JSONB for policy selectors, schemas, scopes, obligations, and r
 ```sql
 create extension if not exists pgcrypto;
 
-create table gb_subjects (
+create table if not exists gb_subjects (
   id text primary key,
   subject_type text not null check (subject_type in ('user', 'agent', 'service', 'group')),
   authenticated boolean not null default true,
@@ -110,100 +112,87 @@ create table gb_subjects (
   updated_at timestamptz not null default now()
 );
 
-create table gb_resources (
+create table if not exists gb_resources (
   id text primary key,
   resource_type text not null check (resource_type in ('data', 'capability', 'workflow', 'view', 'agent')),
   version text not null,
   sensitivity text not null check (sensitivity in ('public', 'personal', 'confidential', 'restricted')),
+  description text,
   schema_json jsonb not null,
   owner_subject_id text references gb_subjects(id),
   metadata jsonb not null default '{}'::jsonb,
+  provenance_tags jsonb,
   active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (id, version)
 );
 
-create table gb_capabilities (
+create table if not exists gb_capabilities (
   resource_id text primary key references gb_resources(id) on delete cascade,
-  operation text not null check (operation in ('discover', 'inspect', 'read', 'create', 'update', 'delete', 'move', 'execute', 'share', 'delegate')),
+  operation text not null,
   input_schema jsonb not null,
   output_schema jsonb not null,
   side_effects jsonb not null default '[]'::jsonb,
-  risk text not null check (risk in ('low', 'medium', 'high', 'critical')),
-  confirmation text not null check (confirmation in ('none', 'preview', 'explicit', 'human_review')),
-  idempotency text not null check (idempotency in ('none', 'supported', 'required')),
-  reversibility text not null check (reversibility in ('reversible', 'partially_reversible', 'irreversible')),
-  handler_key text not null,
-  updated_at timestamptz not null default now()
+  risk text not null,
+  confirmation text not null,
+  idempotency text not null,
+  reversibility text not null,
+  handler_key text not null
 );
 
-create table gb_policies (
+create table if not exists gb_policies (
   id uuid primary key default gen_random_uuid(),
   policy_key text not null unique,
-  effect text not null check (effect in ('allow', 'deny')),
+  effect text not null check (effect in ('allow', 'deny', 'escalate')),
   principal jsonb not null,
   operation jsonb not null,
-  resource_id text not null references gb_resources(id),
+  resource_id text not null,
   scope jsonb,
   conditions jsonb not null default '[]'::jsonb,
   obligations jsonb not null default '[]'::jsonb,
   priority integer not null,
+  system boolean not null default false,
+  version text not null default '1',
   expires_at timestamptz,
+  valid_during_starts_at timestamptz,
+  valid_during_ends_at timestamptz,
   active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
-create index gb_policies_resource_priority
+create index if not exists gb_policies_resource_priority
   on gb_policies (resource_id, priority desc)
   where active = true;
-create index cup_policies_expiry
-  on gb_policies (expires_at)
-  where active = true and expires_at is not null;
-create index cup_resources_type on gb_resources (resource_type) where active = true;
 
-create table gb_delegation_grants (
-  id uuid primary key default gen_random_uuid(),
+create table if not exists gb_delegation_grants (
+  id text primary key,
   from_subject_id text not null references gb_subjects(id),
   to_subject_id text not null references gb_subjects(id),
-  capability_id text not null references gb_capabilities(resource_id),
+  from_subject_json jsonb,
+  to_subject_json jsonb,
+  capability_id text not null,
   operations jsonb not null,
   scope jsonb,
   purpose text,
+  obligations jsonb,
   issued_at timestamptz not null default now(),
   expires_at timestamptz not null,
   revoked_at timestamptz,
+  parent_grant_id text,
+  max_depth integer not null default 0,
   metadata jsonb not null default '{}'::jsonb
 );
 
-create index cup_grants_recipient_expiry
+create index if not exists gb_grants_recipient_expiry
   on gb_delegation_grants (to_subject_id, expires_at)
   where revoked_at is null;
 
-create table gb_receipts (
-  id uuid primary key,
-  request_id uuid not null,
-  status text not null check (status in ('succeeded', 'failed', 'denied')),
-  actor_id text not null references gb_subjects(id),
-  actor_type text not null,
-  capability_id text not null,
-  operation text,
-  resource_refs jsonb,
-  input_hash text,
-  decision jsonb not null,
-  result_summary jsonb,
-  created_at timestamptz not null
-);
-
-create index gb_receipts_actor_time on gb_receipts (actor_id, created_at desc);
-create index cup_receipts_capability_time on gb_receipts (capability_id, created_at desc);
-create index cup_receipts_request on gb_receipts (request_id);
-
-create table gb_prepared_actions (
-  request_id uuid primary key,
+create table if not exists gb_prepared_actions (
+  request_id text primary key,
   subject_id text not null references gb_subjects(id),
-  capability_id text not null references gb_capabilities(resource_id),
+  capability_id text not null,
   input_hash text not null,
   input_json jsonb not null,
   decision jsonb not null,
@@ -212,6 +201,43 @@ create table gb_prepared_actions (
   expires_at timestamptz,
   consumed_at timestamptz
 );
+
+create index if not exists gb_prepared_expires
+  on gb_prepared_actions (expires_at)
+  where consumed_at is null;
+create index if not exists gb_prepared_input_hash
+  on gb_prepared_actions (input_hash);
+
+create table if not exists gb_receipts (
+  id text primary key,
+  request_id text not null,
+  status text not null check (status in ('succeeded', 'failed', 'denied', 'pending')),
+  actor_id text not null references gb_subjects(id),
+  actor_type text not null,
+  on_behalf_of jsonb,
+  delegation_chain jsonb,
+  approved_by text,
+  provenance jsonb,
+  capability_id text not null,
+  operation text,
+  resource_refs jsonb,
+  input_hash text,
+  decision jsonb not null,
+  confirmation jsonb,
+  result_summary jsonb,
+  reversible_by text,
+  reversed_at timestamptz,
+  scrubbed boolean not null default false,
+  seq integer,
+  prev_hash text,
+  event_hash text,
+  signature text,
+  created_at timestamptz not null
+);
+
+create index if not exists gb_receipts_actor_time on gb_receipts (actor_id, created_at desc);
+create index if not exists gb_receipts_capability_time on gb_receipts (capability_id, created_at desc);
+create index if not exists gb_receipts_request on gb_receipts (request_id);
 ```
 
 ## Why the schema uses JSONB
@@ -320,7 +346,7 @@ The example intentionally leaves policy decoding and prepared-action persistence
 
 ## Loading SQL state into the runtime
 
-The current `Grantbound` class accepts resources and policies through `register()` and `grantbound.policy.allow()` or `deny()`. A bootstrap step can load SQL definitions into that runtime:
+When using `SqliteGrantboundPersistence` or `PostgresPersistence`, call `await grantbound.hydrate()` to load persisted resources, policies, active delegations, and receipt hash-chain state into the runtime (and reconcile deletions when re-hydrating). For custom repositories, `PolicyStore` supports atomic bulk updates via `loadSnapshot()`, `replace()`, and `batch()`:
 
 ```ts
 import { Grantbound, type Policy } from '@grantbound/core';
@@ -329,14 +355,8 @@ async function createGrantbound(store: GrantboundStore): Promise<Grantbound> {
   const grantbound = new Grantbound();
   for (const resource of await store.listActiveResources()) grantbound.register(resource);
 
-  // The reference PolicyStore has no bulk import method yet. A production
-  // integration should add an explicit import API rather than reaching into
-  // private fields or recreating policy semantics in the repository.
   const policies = await loadPolicies(store);
-  for (const policy of policies) {
-    const { effect, ...input } = policy;
-    effect === 'allow' ? grantbound.policy.allow(input) : grantbound.policy.deny(input);
-  }
+  grantbound.policy.loadSnapshot(policies);
   return grantbound;
 }
 
@@ -346,7 +366,7 @@ async function loadPolicies(store: GrantboundStore): Promise<Policy[]> {
 }
 ```
 
-For high-throughput services, do not rebuild an in-memory runtime on every request. Use a versioned policy snapshot, refresh it on a notification or bounded interval, and reject prepared actions when the snapshot version is stale. The receipt should contain the durable policy version used for the decision.
+For high-throughput services, do not rebuild an in-memory runtime on every request. Use `loadSnapshot()` or `hydrate()` to refresh the versioned policy snapshot on a notification or bounded interval, and reject prepared actions when the snapshot version is stale. The receipt contains the durable policy version used for the decision.
 
 ## Transaction boundaries
 

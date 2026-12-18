@@ -22,7 +22,7 @@ export interface WebMcpToolDescriptor {
   description: string;
   inputSchema: JsonSchema;
   annotations: WebMcpToolAnnotations;
-  execute(input: Record<string, unknown>, client?: WebMcpExecutionClient): Promise<{ receipt: Receipt; result?: unknown }>;
+  execute(input: Record<string, unknown>, client?: WebMcpExecutionClient, options?: { idempotencyKey?: string }): Promise<{ receipt: Receipt; result?: unknown }>;
 }
 
 export interface WebMcpExecutionClient {
@@ -65,7 +65,7 @@ function webMcpAnnotationsFor(cap: AuthorizedCapability): WebMcpToolAnnotations 
     || cap.confirmation !== 'none'
     || cap.risk === 'high'
     || cap.risk === 'critical'
-    || cap.obligations.some(o => o.type === 'human_review' || o.type === 'require_confirmation');
+    || cap.obligations.some(o => o.type === 'human_review' || (o.type === 'require_confirmation' && o.mode !== 'none'));
   const untrustedContentHint = cap.sideEffects.some(se => /external|network|http|webhook|email|browser/i.test(se));
   return { readOnlyHint, consequentialHint, untrustedContentHint };
 }
@@ -73,43 +73,64 @@ function webMcpAnnotationsFor(cap: AuthorizedCapability): WebMcpToolAnnotations 
 /** Project a Grantbound AuthorizedView into zero-dependency WebMCP tool descriptors. */
 export function projectToWebMcpTools(view: AuthorizedView, options: WebMcpBridgeOptions): WebMcpToolDescriptor[] {
   const baseContext: RequestContext = { channel: 'webmcp', ...(options.context ?? {}) };
-  return view.capabilities.map(cap => ({
-    name: cap.id,
-    description: cap.description ?? `${cap.id} (${cap.risk} risk)`,
-    inputSchema: cap.inputSchema,
-    annotations: webMcpAnnotationsFor(cap),
-    async execute(input: Record<string, unknown>, client?: WebMcpExecutionClient): Promise<{ receipt: Receipt; result?: unknown }> {
-      const prepared = await options.grantbound.prepare({
-        subject: options.subject,
-        capability: cap.id,
-        input,
-        scope: options.scope,
-        purpose: baseContext.purpose,
-        context: baseContext,
-      });
-      let confirmation: Confirmation | undefined;
-      if (prepared.requiresConfirmation && options.confirmAction) {
-        confirmation = await options.confirmAction({
-          capability: cap,
+  return view.capabilities.map(cap => {
+    let unusedToken: string | undefined = cap.actionToken;
+    return {
+      name: cap.id,
+      description: cap.description ?? `${cap.id} (${cap.risk} risk)`,
+      inputSchema: cap.inputSchema,
+      annotations: webMcpAnnotationsFor(cap),
+      async execute(
+        input: Record<string, unknown>,
+        client?: WebMcpExecutionClient,
+        execOptions?: { idempotencyKey?: string },
+      ): Promise<{ receipt: Receipt; result?: unknown }> {
+        const prepared = await options.grantbound.prepare({
+          subject: options.subject,
+          capability: cap.id,
           input,
-          inputHash: prepared.inputHash,
-          requestId: prepared.request.requestId!,
-          client,
+          scope: options.scope,
+          purpose: baseContext.purpose,
+          context: baseContext,
         });
-      }
-      return options.grantbound.executeWithResult({
-        requestId: prepared.request.requestId,
-        subject: options.subject,
-        capability: cap.id,
-        input,
-        scope: options.scope,
-        purpose: baseContext.purpose,
-        actionToken: cap.actionToken,
-        confirmation,
-        context: baseContext,
-      });
-    },
-  }));
+        let confirmation: Confirmation | undefined;
+        if (prepared.requiresConfirmation && options.confirmAction) {
+          confirmation = await options.confirmAction({
+            capability: cap,
+            input,
+            inputHash: prepared.inputHash,
+            requestId: prepared.request.requestId!,
+            client,
+          });
+        }
+        // Use the view's minted actionToken once, then mint a fresh token via project() on subsequent calls so repeat invocations succeed.
+        let actionToken = unusedToken;
+        unusedToken = undefined;
+        if (!actionToken) {
+          const refreshed = await options.grantbound.project({
+            subject: options.subject,
+            goal: options.goal,
+            scope: options.scope,
+            context: baseContext,
+            issueTokens: true,
+          });
+          actionToken = refreshed.capabilities.find(c => c.id === cap.id)?.actionToken;
+        }
+        return options.grantbound.executeWithResult({
+          requestId: prepared.request.requestId,
+          subject: options.subject,
+          capability: cap.id,
+          input,
+          scope: options.scope,
+          purpose: baseContext.purpose,
+          actionToken,
+          confirmation,
+          idempotencyKey: execOptions?.idempotencyKey,
+          context: baseContext,
+        });
+      },
+    };
+  });
 }
 
 /**
@@ -127,6 +148,7 @@ export async function bindWebMcpContext(
   let currentView: AuthorizedView;
   let currentTools: WebMcpToolDescriptor[] = [];
   let disposed = false;
+  let syncChain: Promise<AuthorizedView> = Promise.resolve(undefined as unknown as AuthorizedView);
 
   const clearRegistered = () => {
     if (activeController) {
@@ -141,15 +163,17 @@ export async function bindWebMcpContext(
     activeNames = [];
   };
 
-  const sync = async (): Promise<AuthorizedView> => {
+  const runSync = async (): Promise<AuthorizedView> => {
     if (disposed) return currentView;
-    clearRegistered();
-    currentView = await options.grantbound.project({
+    const nextView = await options.grantbound.project({
       subject: options.subject,
       goal: options.goal,
       scope: options.scope,
       context: baseContext,
     });
+    if (disposed) return currentView;
+    clearRegistered();
+    currentView = nextView;
     currentTools = projectToWebMcpTools(currentView, options);
     const controller = new AbortController();
     activeController = controller;
@@ -160,9 +184,19 @@ export async function bindWebMcpContext(
     return currentView;
   };
 
+  const sync = (): Promise<AuthorizedView> => {
+    const next = syncChain.then(() => runSync(), () => runSync());
+    syncChain = next;
+    return next;
+  };
+
   currentView = await sync();
   const unsubscribe = options.grantbound.subscribeView(() => {
-    if (!disposed) void sync();
+    if (!disposed) {
+      void sync().catch(error => {
+        console.error('Grantbound WebMCP sync failed', error);
+      });
+    }
   });
 
   return {

@@ -33,7 +33,7 @@ const searchPublicSources = defineCapability({
 grantbound.register(searchPublicSources);
 
 grantbound.policy.allow({
-  id: 'owner-may-delegate-search', principal: { id: owner.id }, operation: 'delegate',
+  id: 'owner-may-delegate-search', principal: { id: owner.id }, operation: ['execute', 'delegate'],
   resource: { id: searchPublicSources.id }, priority: 20,
 });
 
@@ -78,7 +78,7 @@ grantbound.register(search_public_sources)
 grantbound.policy.allow(
     id="owner-may-delegate-search",
     principal={"id": owner.id},
-    operation="delegate",
+    operation=["execute", "delegate"],
     resource={"id": search_public_sources.id},
     priority=20,
 )
@@ -121,7 +121,7 @@ print(grant.id, grant.expires_at)
 <TabItem value="cli" label="CLI">
 
 ```bash
-grantbound --host ./dist/setup.js --subject user:john \
+grantbound-core --host ./dist/setup.js --subject user:john \
   tools call workspace.delegate \
   --args '{"to":"agent:research-worker","capability":"research.search-public","operations":["execute"],"purpose":"research","expiresInMs":900000}' \
   --confirm
@@ -130,7 +130,7 @@ grantbound --host ./dist/setup.js --subject user:john \
 </TabItem>
 </Tabs>
 
-The grant is stored by Grantbound (and persisted automatically when a SQLite or PostgreSQL persistence store is configured).
+The grant is stored by Grantbound (persisted automatically when a SQLite or PostgreSQL persistence store is configured) and emits an audit receipt with `operation: 'delegate'`. Note that the delegator must hold both `delegate` and the delegated operation(s) (such as `execute`), because Grantbound re-evaluates the root delegator's live authority when the grant is used.
 
 ## Execute with the grant
 
@@ -196,7 +196,7 @@ print(receipt.status, receipt.decision.reason_code)
 <TabItem value="cli" label="CLI">
 
 ```bash
-grantbound --host ./dist/setup.js --subject agent:research-worker \
+grantbound-core --host ./dist/setup.js --subject agent:research-worker \
   --purpose research \
   tools call research.search-public \
   --args '{"query":"contract renewal practices"}' \
@@ -206,7 +206,7 @@ grantbound --host ./dist/setup.js --subject agent:research-worker \
 </TabItem>
 </Tabs>
 
-The recipient and capability must match the grant. The grant must be stored in the current Grantbound instance, unexpired, purpose-matching, and limited to `execute`. Grantbound also checks that an explicit current deny still wins.
+The recipient and capability must match the grant. The grant must be stored in the current Grantbound instance, unexpired, purpose-matching, and limited to `execute`. Grantbound re-evaluates the root delegator (using `resolveSubject` / `resolve_subject` if configured), merges grant obligations, and checks that any explicit current `deny` still wins.
 
 ## Attenuate grants for a team
 
@@ -266,7 +266,7 @@ public_search_grant = await grantbound.delegate(
 <TabItem value="cli" label="CLI">
 
 ```bash
-grantbound --host ./dist/setup.js --subject user:john \
+grantbound-core --host ./dist/setup.js --subject user:john \
   tools call workspace.delegate \
   --args '{"to":"agent:research-worker","capability":"research.search-public","operations":["execute"],"purpose":"research","expiresInMs":600000,"scope":{"domain":"public"}}' \
   --confirm
@@ -279,4 +279,4 @@ Do not pass the owner’s subject to the worker’s downstream calls. The worker
 
 ## Revocation
 
-Revoke a grant at any time with `revokeGrant(grant.id)` in TypeScript or `await grantbound.revoke_grant(grant.id)` in Python. Revoking a parent grant cascades to all child grants in the delegation chain, persists the revocation when a store is configured, and triggers view invalidation listeners. Send an `access_removed` event to subscribers when a source permission is revoked.
+Revoke a grant at any time with `await grantbound.revokeGrant(grant.id)` in TypeScript or `await grantbound.revoke_grant(grant.id)` in Python. Revoking a parent grant cascades to all child grants in the delegation chain, persists the revocation and increments the durable policy revision when a store is configured, and triggers view invalidation listeners. Send an `access_removed` event to subscribers when a source permission is revoked.

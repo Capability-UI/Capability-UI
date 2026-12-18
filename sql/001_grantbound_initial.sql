@@ -17,9 +17,11 @@ create table if not exists gb_resources (
   resource_type text not null check (resource_type in ('data', 'capability', 'workflow', 'view', 'agent')),
   version text not null,
   sensitivity text not null check (sensitivity in ('public', 'personal', 'confidential', 'restricted')),
+  description text,
   schema_json jsonb not null,
   owner_subject_id text references gb_subjects(id),
   metadata jsonb not null default '{}'::jsonb,
+  provenance_tags jsonb,
   active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -86,7 +88,7 @@ create index if not exists gb_grants_recipient_expiry
   on gb_delegation_grants (to_subject_id, expires_at) where revoked_at is null;
 
 create table if not exists gb_prepared_actions (
-  request_id uuid primary key,
+  request_id text primary key,
   subject_id text not null references gb_subjects(id),
   capability_id text not null,
   input_hash text not null,
@@ -100,10 +102,12 @@ create table if not exists gb_prepared_actions (
 
 create index if not exists gb_prepared_expires
   on gb_prepared_actions (expires_at) where consumed_at is null;
+create index if not exists gb_prepared_input_hash
+  on gb_prepared_actions (input_hash);
 
 create table if not exists gb_receipts (
-  id uuid primary key,
-  request_id uuid not null,
+  id text primary key,
+  request_id text not null,
   status text not null check (status in ('succeeded', 'failed', 'denied', 'pending')),
   actor_id text not null references gb_subjects(id),
   actor_type text not null,
@@ -120,6 +124,7 @@ create table if not exists gb_receipts (
   result_summary jsonb,
   reversible_by text,
   reversed_at timestamptz,
+  scrubbed boolean not null default false,
   seq integer,
   prev_hash text,
   event_hash text,

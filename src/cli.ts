@@ -22,17 +22,19 @@ export interface GrantboundCliResult {
   response?: MCPResponse;
 }
 
-const USAGE = `Usage: grantbound [flags] <command>
+const USAGE = `Usage: grantbound-core [flags] <command>
 
-Grantbound CLI is an MCP-shaped client. Every command becomes one JSON-RPC method
+Grantbound Core CLI is an MCP-shaped client. Every command becomes one JSON-RPC method
 against the same Grantbound server profile used by agents.
 
 Commands:
   init                         initialize
   resources list               resources/list
+  resources prepare <uri>      resources/prepare
   resources read <uri>         resources/read
   resources templates          resources/templates/list
   tools list                   tools/list
+  tools prepare <name>         tools/prepare
   tools call <name>            tools/call
   prompts list                 prompts/list
   prompts get <name>           prompts/get
@@ -40,10 +42,14 @@ Commands:
 Flags:
   --host <module>              ESM module exporting { grantbound }
   --subject <id>               principal for this call
+  --approver <id>              human approver principal for --confirm
   --purpose <text>             request purpose
+  --scope <json>               request scope object
   --context <json>             extra request context
   --goal <text>                goal for tools list
   --args <json>                tool or prompt arguments
+  --request-id <id>            prepared requestId for tools call / resources read
+  --action-token <token>       actionToken from tools list / project()
   --confirm                    bind confirmation to the current subject and args
   --idempotency-key <key>      required when the capability says so
   --delegation <json>          DelegationGrant JSON for an attenuated call
@@ -54,10 +60,14 @@ interface ParsedCli {
   help: boolean;
   host?: string;
   subjectId?: string;
+  approverId?: string;
   purpose?: string;
+  scope?: Record<string, unknown>;
   context: Record<string, unknown>;
   goal?: string;
   args: Record<string, unknown>;
+  requestId?: string;
+  actionToken?: string;
   confirm: boolean;
   idempotencyKey?: string;
   delegation?: unknown;
@@ -84,9 +94,13 @@ function parseArgv(argv: string[]): ParsedCli {
       switch (key) {
         case 'host': parsed.host = value; break;
         case 'subject': parsed.subjectId = value; break;
+        case 'approver': parsed.approverId = value; break;
         case 'purpose': parsed.purpose = value; break;
         case 'goal': parsed.goal = value; break;
+        case 'request-id': parsed.requestId = value; break;
+        case 'action-token': parsed.actionToken = value; break;
         case 'idempotency-key': parsed.idempotencyKey = value; break;
+        case 'scope': parsed.scope = parseJsonObject(value, '--scope'); break;
         case 'context': parsed.context = parseJsonObject(value, '--context'); break;
         case 'args': parsed.args = parseJsonObject(value, '--args'); break;
         case 'delegation': parsed.delegation = JSON.parse(value); break;
@@ -103,6 +117,7 @@ function toMethod(command: string[]): { method: string; extra: Record<string, un
   const [head, sub, ...rest] = command;
   if (head === 'init' || head === 'initialize') return { method: 'initialize', extra: {} };
   if (head === 'resources' && sub === 'list') return { method: 'resources/list', extra: {} };
+  if (head === 'resources' && sub === 'prepare') return { method: 'resources/prepare', extra: { uri: rest[0] } };
   if (head === 'resources' && sub === 'read') return { method: 'resources/read', extra: { uri: rest[0] } };
   if (head === 'resources' && sub === 'templates') return { method: 'resources/templates/list', extra: {} };
   if (head === 'tools' && sub === 'list') return { method: 'tools/list', extra: {} };
@@ -154,7 +169,7 @@ export async function runGrantboundCli(options: GrantboundCliOptions): Promise<G
     const host = options.grantbound ? options : parsed.host ? await loadGrantboundCliHost(parsed.host) : options;
     if (!host.grantbound) throw new Error('Provide --host <module> or pass { grantbound } to runGrantboundCli');
     const { method, extra } = toMethod(parsed.command);
-    if ((method === 'resources/read' || method === 'tools/call' || method === 'tools/prepare' || method === 'prompts/get') && !extra.name && !extra.uri) {
+    if ((method === 'resources/read' || method === 'resources/prepare' || method === 'tools/call' || method === 'tools/prepare' || method === 'prompts/get') && !extra.name && !extra.uri) {
       throw new Error(`${method} requires a name or uri argument`);
     }
     const purpose = typeof parsed.purpose === 'string'
@@ -168,13 +183,18 @@ export async function runGrantboundCli(options: GrantboundCliOptions): Promise<G
       channel: parsed.context.channel ?? 'cli',
     };
     const capabilityName = typeof extra.name === 'string' ? extra.name : undefined;
-    const confirmation: Confirmation | undefined = parsed.confirm && parsed.subjectId && capabilityName
+    const confirmedBy = parsed.approverId ?? parsed.subjectId;
+    const approverSubject = parsed.approverId ? subject(parsed.approverId, {}, true) : undefined;
+    const confirmation: Confirmation | undefined = parsed.confirm && parsed.subjectId && confirmedBy && capabilityName
       ? {
           inputHash: host.grantbound.confirmationHash(capabilityName, parsed.args, undefined, {
             subjectId: parsed.subjectId,
+            ...(parsed.scope !== undefined ? { scope: parsed.scope } : {}),
             ...(purpose !== undefined ? { purpose } : {}),
+            ...(parsed.requestId !== undefined ? { requestId: parsed.requestId } : {}),
           }),
-          confirmedBy: parsed.subjectId,
+          confirmedBy,
+          approverSubject,
         }
       : undefined;
     const request: MCPRequest = {
@@ -183,9 +203,12 @@ export async function runGrantboundCli(options: GrantboundCliOptions): Promise<G
       method,
       params: {
         subjectId: parsed.subjectId,
+        scope: parsed.scope,
         context,
         goal: parsed.goal,
         arguments: parsed.args,
+        requestId: parsed.requestId,
+        actionToken: parsed.actionToken,
         confirmation,
         idempotencyKey: parsed.idempotencyKey,
         delegation: parsed.delegation,
@@ -202,6 +225,10 @@ export async function runGrantboundCli(options: GrantboundCliOptions): Promise<G
         }
         return subject(rawId.trim(), {}, true);
       }),
+      // CLI is a trusted local host invocation: preserve caller-supplied --context and --scope keys
+      resolveContext: () => context,
+      resolveScope: () => parsed.scope,
+      resolveConfirmation: (_req, _sub, wireConf) => confirmation ?? wireConf,
       prompts: host.prompts ?? options.prompts,
     });
     const response = await server.handle(request);
